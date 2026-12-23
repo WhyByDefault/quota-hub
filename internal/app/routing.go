@@ -245,13 +245,28 @@ func (c geminiImageContent) isImage() bool {
 // Gemini 的媒体字段是含 MIME 类型的对象。Responses 的 input_file.file_data
 // 是字符串，将两者分开解析，避免内联文件干扰同请求中的 input_image。
 type geminiImagePart struct {
+	geminiMediaPart
+	FunctionResponse      geminiFunctionResponse
+	FunctionResponseSnake geminiFunctionResponse `json:"function_response"`
+}
+
+func (p geminiImagePart) isImage() bool {
+	return p.geminiMediaPart.isImage() || bool(p.FunctionResponse.Parts) || bool(p.FunctionResponseSnake.Parts)
+}
+
+// 与宿主转换逻辑一致，只检查函数返回的媒体块，不扫描 response 中的任意业务数据。
+type geminiFunctionResponse struct {
+	Parts imageList[geminiMediaPart]
+}
+
+type geminiMediaPart struct {
 	InlineData      imageMedia
 	FileData        imageMedia
 	InlineDataSnake imageMedia `json:"inline_data"`
 	FileDataSnake   imageMedia `json:"file_data"`
 }
 
-func (p geminiImagePart) isImage() bool {
+func (p geminiMediaPart) isImage() bool {
 	return p.InlineData.isImage() || p.FileData.isImage() || p.InlineDataSnake.isImage() || p.FileDataSnake.isImage()
 }
 
@@ -261,5 +276,5 @@ type imageMedia struct {
 }
 
 func (m imageMedia) isImage() bool {
-	return strings.HasPrefix(m.MimeType, "image/") || strings.HasPrefix(m.MimeTypeSnake, "image/")
+	return strings.HasPrefix(strings.ToLower(m.MimeType), "image/") || strings.HasPrefix(strings.ToLower(m.MimeTypeSnake), "image/")
 }

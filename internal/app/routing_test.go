@@ -297,7 +297,37 @@ func TestRoutingMixedImageAndInlineFile(t *testing.T) {
 	}
 }
 
+var geminiImageInputs = map[string]string{
+	"函数返回内联图片":  `{"contents":[{"parts":[{"functionResponse":{"name":"plot","response":{},"parts":[{"inlineData":{"mimeType":"image/png","data":"AA=="}}]}}]}]}`,
+	"函数返回图片文件":  `{"contents":[{"parts":[{"function_response":{"name":"plot","response":{},"parts":[{"file_data":{"mime_type":"image/PNG","file_uri":"https://example.test/chart.png"}}]}}]}]}`,
+	"大写图片类型":    `{"contents":[{"parts":[{"inlineData":{"mimeType":"IMAGE/JPEG","data":"AA=="}}]}]}`,
+	"混合大小写图片类型": `{"contents":[{"parts":[{"file_data":{"mime_type":"ImAgE/PNG","file_uri":"https://example.test/chart.png"}}]}]}`,
+}
+
+func TestRoutingGeminiImageOnlyTrae(t *testing.T) {
+	a, candidates := routingTestApp(t)
+	for name, body := range geminiImageInputs {
+		t.Run(name, func(t *testing.T) {
+			before := routingRPC[pluginapi.RequestInterceptResponse](t, a, pluginabi.MethodRequestInterceptBefore,
+				pluginapi.RequestInterceptRequest{Body: []byte(body)})
+			if before.Headers.Get(routingImageHeader) != "1" {
+				t.Error("未标记图片输入")
+			}
+			got := routingRPC[pluginapi.SchedulerPickResponse](t, a, pluginabi.MethodSchedulerPick,
+				pluginapi.SchedulerPickRequest{Model: "ds-v4.1-flash", Candidates: candidates[:1], Options: pluginapi.SchedulerOptions{Headers: before.Headers}})
+			if !got.Handled || !got.Reject || got.RejectHTTPStatus != http.StatusBadRequest || got.RejectCode != "image_input_unsupported" {
+				t.Fatalf("仅 Trae 可用时应拒绝图片请求，实际为 %#v", got)
+			}
+		})
+	}
+}
+
 func TestHasImageInput(t *testing.T) {
+	for name, body := range geminiImageInputs {
+		if !hasImageInput([]byte(body)) {
+			t.Errorf("漏判 Gemini 图片输入：%s", name)
+		}
+	}
 	for _, input := range []string{
 		testImageBody,
 		`{"input":[{"type":"message","content":[{"type":"input_image","file_id":"file-test"}]}]}`,
@@ -315,6 +345,7 @@ func TestHasImageInput(t *testing.T) {
 		`{"input":"input_image","contents":[{"parts":[{"inlineData":{"mimeType":"audio/wav"}}]}]}`,
 		`{"input":[{"role":"user","content":[` + testInlinePDF + `]}]}`,
 		`{"contents":[{"parts":[{"file_data":{"mime_type":"application/pdf"}}]}]}`,
+		`{"contents":[{"parts":[{"functionResponse":{"response":{"parts":[{"inlineData":{"mimeType":"image/png","data":"AA=="}}]},"parts":[{"inlineData":{"mimeType":"APPLICATION/PDF","data":"AA=="}}]}}]}]}`,
 		`{"messages":`,
 	} {
 		if hasImageInput([]byte(input)) {
