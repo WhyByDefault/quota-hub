@@ -142,6 +142,39 @@
           <button class="act" id="btnSelectNoneModels">清空</button>
         </div>
       </div>
+      <details class="model-profiles">
+        <summary>模型预设</summary>
+        <form id="modelProfileForm">
+          <div class="row">
+            <label>预设 <select id="modelProfile">
+              <option value="minimal">极简</option>
+              <option value="balanced" selected>均衡</option>
+              <option value="free">白嫖优先 (0×)</option>
+              <option value="full">全量</option>
+            </select></label>
+            <label>排除模型家族 <input id="modelProfileFamilies" placeholder="gpt, gemini"></label>
+          </div>
+          <div class="row">
+            <label><input type="checkbox" name="hide_official" checked> 隐藏 Official</label>
+            <label><input type="checkbox" name="hide_dated" checked> 隐藏日期版本</label>
+            <label><input type="checkbox" name="hide_pseudo" checked> 隐藏自动路由</label>
+            <label><input type="checkbox" name="merge" checked> 合并同能力同倍率模型</label>
+            <label><input type="checkbox" name="limit_credits" checked> 倍率上限
+              <input type="number" id="modelProfileMax" aria-label="倍率上限" min="0" step="any" value="2" required> ×
+            </label>
+          </div>
+          <div class="row">
+            <button type="submit" class="act" id="modelProfilePreview">重算并预览</button>
+            <button type="button" class="act primary" id="modelProfileApply" disabled>确认应用</button>
+            <button type="button" class="act" id="modelProfileRollback">回滚上次应用</button>
+          </div>
+        </form>
+        <div id="modelProfileResult" role="status" aria-live="polite"></div>
+        <details id="modelProfileDetails" hidden>
+          <summary>变更详情与命中规则</summary>
+          <ul id="modelProfileChanges"></ul>
+        </details>
+      </details>
       <div class="model-vendor-filter" id="modelVendorFilter" role="group" aria-label="按渠道筛选"></div>
       <div class="hint">
         点击「模型 ID」列的模型名或其右侧 ✎ 即可编辑别名（留空=恢复官方 ID）。<b>不同供应商的模型设成同一别名</b>，宿主会当成一个 ID 自动调度。

@@ -173,6 +173,12 @@ button.primary:hover { background: var(--grad); filter: brightness(1.08); color:
 button.primary:active { transform: scale(.98); }
 /* 删除等危险操作：默认与普通按钮一致，悬停才转红（对应 JS 里的 "act danger"）。 */
 button.act.danger:hover:not(:disabled) { color: var(--err); border-color: var(--err); background: var(--err-soft); }
+.model-profiles { margin: 12px 0; }
+.model-profiles summary { cursor: pointer; }
+.model-profiles form { margin-top: 8px; }
+#modelProfileMax { width: 5em; }
+#modelProfileResult:not(:empty) { margin: 8px 0; }
+#modelProfileChanges { max-height: 18em; overflow: auto; overflow-wrap: anywhere; }
 button#btnLoadModels[aria-busy="true"] { display: inline-flex; align-items: center; gap: 8px; }
 button#btnLoadModels[aria-busy="true"]::before {
   content: ""; width: 12px; height: 12px; flex: none; border: 2px solid currentColor;

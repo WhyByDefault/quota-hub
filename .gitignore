@@ -12,6 +12,9 @@ dist/
 # 宿主侧的凭证与运行状态（**绝不能进版本库**）
 auths/
 state.json
+state.json.bak
+state.json.profile-*.bak
+.state.json*.tmp-*
 models.json
 machine_salt
 logs/

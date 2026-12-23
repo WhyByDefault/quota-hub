@@ -10,8 +10,10 @@ package state
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -173,6 +175,9 @@ type State struct {
 
 	// ModelAliases 是模型别名表：<vendorID>:<官方模型 ID> → 对外别名。
 	ModelAliases map[string]string `json:"model_aliases,omitempty"`
+
+	// ModelProfile 记录策展生成的条目，以及最近一次应用前的快照。
+	ModelProfile *ModelProfileState `json:"model_profile,omitempty"`
 
 	// AccountAliases 是账号别名表：账号身份（FileID）→ 展示别名。
 	//
@@ -390,6 +395,12 @@ func clone(state *State) State {
 	for key, value := range state.ModelAliases {
 		out.ModelAliases[key] = value
 	}
+	if state.ModelProfile != nil {
+		profile := *state.ModelProfile
+		profile.Aliases = maps.Clone(profile.Aliases)
+		profile.Disabled = slices.Clone(profile.Disabled)
+		out.ModelProfile = &profile
+	}
 	out.AccountAliases = make(map[string]string, len(state.AccountAliases))
 	for key, value := range state.AccountAliases {
 		out.AccountAliases[key] = value
@@ -469,31 +480,33 @@ func (s *Store) saveLocked() error {
 	if errMarshal != nil {
 		return fmt.Errorf("marshal state: %w", errMarshal)
 	}
-	path := s.pathLocked()
-	tmp := path + ".tmp"
-	file, errCreate := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	return writeStateFile(s.pathLocked(), raw, true)
+}
+
+func writeStateFile(path string, raw []byte, keepBackup bool) error {
+	file, errCreate := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if errCreate != nil {
 		return fmt.Errorf("write state: %w", errCreate)
 	}
+	tmp := file.Name()
+	defer os.Remove(tmp)
 	if _, errWrite := file.Write(raw); errWrite != nil {
 		_ = file.Close()
-		_ = os.Remove(tmp)
 		return fmt.Errorf("write state: %w", errWrite)
 	}
 	// 落盘前 fsync：否则掉电后可能留下一个长度对、内容全零的 state.json，
 	// 下次启动只能按损坏处理，签到历史整份丢失。
 	if errSync := file.Sync(); errSync != nil {
 		_ = file.Close()
-		_ = os.Remove(tmp)
 		return fmt.Errorf("sync state: %w", errSync)
 	}
 	if errClose := file.Close(); errClose != nil {
-		_ = os.Remove(tmp)
 		return fmt.Errorf("close state: %w", errClose)
 	}
-	backup(path)
+	if keepBackup {
+		backup(path)
+	}
 	if errRename := os.Rename(tmp, path); errRename != nil {
-		_ = os.Remove(tmp)
 		return fmt.Errorf("replace state file: %w", errRename)
 	}
 	return nil

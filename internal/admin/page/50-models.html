@@ -519,6 +519,7 @@
   // 点它永远没反应。失败时把上游错误原样显示出来——401 与超时的处理方式
   // 完全不同，藏进日志等于让用户自己猜。
   function refreshModels(quiet) {
+    clearModelProfilePreview();
     var btn = document.getElementById("btnLoadModels");
     var btnLabel = btn ? btn.textContent : "";
     if (btn) {
@@ -546,3 +547,118 @@
     });
   }
 
+  var profileForm = document.getElementById("modelProfileForm");
+  var profileSelect = document.getElementById("modelProfile");
+  var profileMax = document.getElementById("modelProfileMax");
+  var profilePreview = document.getElementById("modelProfilePreview");
+  var profileApply = document.getElementById("modelProfileApply");
+  var profileRollback = document.getElementById("modelProfileRollback");
+  var profileResult = document.getElementById("modelProfileResult");
+  var profileDetails = document.getElementById("modelProfileDetails");
+  var profileChanges = document.getElementById("modelProfileChanges");
+  var profileFlags = ["hide_official", "hide_dated", "hide_pseudo", "merge", "limit_credits"];
+  var profileRuleNames = {
+    official: "Official 版本", dated: "日期版本", pseudo: "自动路由", credits: "倍率上限",
+    minimal: "极简名单", minimal_pool: "极简池选型", pool: "自动池化", alias_conflict: "别名冲突，跳过池化"
+  };
+  var profileConfirmation = null;
+  var profileGeneration = 0;
+  var profileBusy = false;
+
+  function clearModelProfilePreview() {
+    profileGeneration++;
+    profileConfirmation = null;
+    profileApply.disabled = true;
+    profileResult.textContent = "";
+    profileDetails.hidden = true;
+  }
+
+  function setModelProfileBusy(busy) {
+    profileBusy = busy;
+    profileForm.setAttribute("aria-busy", String(busy));
+    profilePreview.disabled = busy;
+    profileApply.disabled = busy || !profileConfirmation;
+    profileRollback.disabled = busy;
+  }
+
+  profileSelect.addEventListener("change", function () {
+    var profile = profileSelect.value;
+    profileFlags.forEach(function (key) { profileForm.elements[key].checked = profile !== "full"; });
+    profileMax.value = ({ minimal: 1, balanced: 2, free: 0, full: 0 })[profile];
+  });
+  profileForm.addEventListener("input", clearModelProfilePreview);
+
+  function renderModelProfilePreview(diff) {
+    profileResult.textContent = t("预计对外模型 ") + diff.before + " → " + diff.after
+      + t("，合并 ") + diff.merged + t(" 条，停用 ") + diff.disabled + t(" 条，恢复 ") + diff.enabled + t(" 条。");
+    profileChanges.textContent = "";
+    function addLine(line) {
+      var item = document.createElement("li");
+      item.textContent = line;
+      profileChanges.appendChild(item);
+    }
+    diff.changes.forEach(function (row) {
+      var changes = [];
+      if (row.before_alias !== row.after_alias) {
+        changes.push((row.before_alias || t("无别名")) + " → " + (row.after_alias || t("无别名")));
+      }
+      if (row.disabled !== row.was_disabled) {
+        changes.push(t(row.disabled ? "停用" : "恢复"));
+      }
+      addLine(row.model + " · " + changes.join(" · "));
+    });
+    diff.hits.forEach(function (hit) {
+      var rule = profileRuleNames[hit.rule] || hit.rule.replace(/^family:/, t("排除家族 "));
+      addLine(hit.model + " · " + t(rule));
+    });
+    profileDetails.hidden = !profileChanges.children.length;
+  }
+
+  profileForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    if (profileBusy) return;
+    clearModelProfilePreview();
+    var generation = profileGeneration;
+    var body = {
+      profile: profileSelect.value,
+      max_credits: Number(profileMax.value),
+      exclude_families: document.getElementById("modelProfileFamilies").value.split(/[,，]/)
+        .map(function (family) { return family.trim(); }).filter(Boolean)
+    };
+    profileFlags.forEach(function (key) { body[key] = profileForm.elements[key].checked; });
+    setModelProfileBusy(true);
+    api("POST", "/models/profiles/preview", body).then(function (data) {
+      if (!data || generation !== profileGeneration) return;
+      renderModelProfilePreview(data.diff);
+      if (data.diff.changes.length) {
+        body.preview_id = data.diff.preview_id;
+        profileConfirmation = body;
+      }
+    }).catch(function (err) { profileResult.textContent = err.message; })
+      .finally(function () { setModelProfileBusy(false); });
+  });
+
+  profileApply.addEventListener("click", function () {
+    if (!profileConfirmation || profileBusy) return;
+    var body = profileConfirmation;
+    clearModelProfilePreview();
+    setModelProfileBusy(true);
+    api("POST", "/models/profiles/apply", body).then(function (data) {
+      if (!data) return;
+      profileResult.textContent = t(data.changed ? "模型预设已应用" : "当前模型无需变更");
+      if (data.restart_pending) syncModelConfig();
+    }).catch(function (err) { profileResult.textContent = err.message; })
+      .finally(function () { setModelProfileBusy(false); });
+  });
+
+  profileRollback.addEventListener("click", function () {
+    if (profileBusy || !window.confirm(t("恢复到上次应用前的模型别名和启停设置？"))) return;
+    clearModelProfilePreview();
+    setModelProfileBusy(true);
+    api("POST", "/models/profiles/rollback", {}).then(function (data) {
+      if (!data) return;
+      profileResult.textContent = t("模型预设已回滚");
+      if (data.restart_pending) syncModelConfig();
+    }).catch(function (err) { profileResult.textContent = err.message; })
+      .finally(function () { setModelProfileBusy(false); });
+  });

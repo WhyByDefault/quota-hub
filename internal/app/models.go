@@ -92,9 +92,8 @@ func (a *App) handleModelForAuth(request []byte) ([]byte, error) {
 
 func (a *App) applyModelCatalog(_ pluginConfig) {
 	a.models.ClearRestartPending()
-	snapshot := a.SnapshotState()
-	a.models.ReloadFromState(snapshot)
-	a.models.LoadCachedState(snapshot.Models)
+	a.models.RefreshFromState()
+	a.models.LoadCachedState(a.SnapshotState().Models)
 }
 
 func (a *App) refreshModelsFromUpstream(ctx context.Context) (int, error) {
