@@ -114,6 +114,50 @@ func TestCostRoutingUsesCheapestRemainingTier(t *testing.T) {
 	}
 }
 
+func (v *routingTestVendor) StaticModels(context.Context) ([]pluginapi.ModelInfo, error) {
+	return nil, errors.New("模拟探测失败")
+}
+
+func TestRoutingPreservesFallbackMetadata(t *testing.T) {
+	a, candidates := routingTestApp(t)
+	for _, tc := range []struct {
+		id, rate string
+		images   bool
+	}{
+		{"traecn", "0.12X", false}, {"workbuddycn", "0.11X", true},
+	} {
+		response := routingRPC[pluginapi.ModelResponse](t, a, pluginabi.MethodModelForAuth, pluginapi.AuthModelRequest{
+			AuthID: tc.id, StorageJSON: []byte(`{"type":"freetier","vendor":"` + tc.id + `"}`),
+		})
+		if len(response.Models) != 1 || response.Models[0].ID != "ds-v4.1-flash" || core.ModelSupportsImages(response.Models[0]) != tc.images {
+			t.Fatalf("%s 回退清单未保留别名或图片能力：%#v", tc.id, response.Models)
+		}
+		if rate, images, found := a.models.RoutingMetadata(tc.id, "deepseek-v4.1-flash"); !found || rate != tc.rate || images != tc.images {
+			t.Errorf("%s 回退后倍率 %q，图片能力 %t，存在 %t", tc.id, rate, images, found)
+		}
+		got := routingRPC[pluginapi.SchedulerPickResponse](t, a, pluginabi.MethodSchedulerPick, pluginapi.SchedulerPickRequest{Model: "ds-v4.1-flash", Candidates: candidates[:2]})
+		if got.Reject || !slices.Equal(got.ExcludeCandidates, []string{"traecn"}) {
+			t.Errorf("%s 回退后应优先使用 0.11X 渠道：%#v", tc.id, got)
+		}
+	}
+}
+
+func TestRoutingRatePrecision(t *testing.T) {
+	a, candidates := routingTestApp(t)
+	for _, tc := range []struct{ higher, lower string }{
+		{"0.004", "0.00"}, {"0.114", "0.111"}, {"0.004", "订阅"}, {"订阅", "0.00"},
+	} {
+		a.models.LoadCachedState([]core.CachedModel{
+			{VendorID: "traecn", ID: "deepseek-v4.1-flash", Credits: core.FormatRate(tc.higher)},
+			{VendorID: "workbuddycn", ID: "deepseek-v4.1-flash", Credits: core.FormatRate(tc.lower)},
+		})
+		got := routingRPC[pluginapi.SchedulerPickResponse](t, a, pluginabi.MethodSchedulerPick, pluginapi.SchedulerPickRequest{Model: "ds-v4.1-flash", Candidates: candidates[:2]})
+		if got.Reject || !slices.Equal(got.ExcludeCandidates, []string{"traecn"}) {
+			t.Errorf("%s 应排在 %s 之前：%#v", tc.lower, tc.higher, got)
+		}
+	}
+}
+
 func TestRoutingRetryAfterRateLimit(t *testing.T) {
 	a, candidates := routingTestApp(t)
 	before := routingRPC[pluginapi.RequestInterceptResponse](t, a, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{Body: []byte(testImageBody)})
@@ -184,8 +228,15 @@ func TestRoutingImageMarkerAndExclusions(t *testing.T) {
 		t.Fatalf("图片请求未避开禁用模型：%#v", got)
 	}
 	req.Candidates = candidates[:1]
-	if got := pick(); !got.Handled || !got.Reject || got.RejectCode != imageUnavailableCode || got.RejectHTTPStatus != http.StatusBadRequest {
+	got := pick()
+	if !got.Handled || !got.Reject || got.RejectCode != imageUnavailableCode || got.RejectHTTPStatus != http.StatusBadRequest {
 		t.Fatalf("纯文本池没有明确拒绝图片：%#v", got)
+	}
+	var body struct {
+		Error struct{ Code, Message string }
+	}
+	if err := json.Unmarshal(got.RejectBody, &body); err != nil || body.Error.Code != "image_input_unsupported" || body.Error.Message != imageUnavailableMessage {
+		t.Fatalf("图片拒绝响应缺少结构化错误：%s (%v)", got.RejectBody, err)
 	}
 	req.Candidates = append(slices.Clone(req.Candidates), pluginapi.SchedulerAuthCandidate{ID: "elsewhere", Provider: "other"})
 	if got := pick(); got.Reject || !slices.Equal(got.ExcludeCandidates, []string{"traecn"}) {

@@ -98,6 +98,7 @@ func (a *App) pickRoute(rpc pluginapi.SchedulerPickRequest) pluginapi.SchedulerP
 		return pluginapi.SchedulerPickResponse{
 			Handled: true, Reject: true, RejectCode: imageUnavailableCode,
 			RejectReason: imageUnavailableMessage, RejectHTTPStatus: http.StatusBadRequest,
+			RejectBody: core.ErrorEnvelope(imageUnavailableCode, imageUnavailableMessage),
 		}
 	}
 	if cfg.CostPriorityRouting {

@@ -71,23 +71,17 @@ func (a *App) handleModelForAuth(request []byte) ([]byte, error) {
 		// 失败」与「凭证真的不可用」分开——后者由供应商返回空清单表达，不走这里。
 		// 计费通道类供应商（core.ModelFallbackVeto）例外：那份清单即权限判据，
 		// 探测失败必须如实报空。
-		if cached := a.models.Registered(vendor.ID()); len(cached) > 0 && !core.VetoesModelFallback(vendor) {
-			logger.Info("按授权查模型：%s 探测失败，回落到缓存 %d 个模型：%T",
-				vendor.ID(), len(cached), errModels)
-			models, errModels = cached, nil
+		cached := a.models.Registered(vendor.ID())
+		if len(cached) == 0 || core.VetoesModelFallback(vendor) {
+			logger.Debug("按授权查模型：%s 探测模型失败：%T", vendor.ID(), errModels)
+			return core.OKEnvelope(pluginapi.ModelResponse{Provider: providerKey})
 		}
-	}
-	if errModels != nil {
-		logger.Debug("按授权查模型：%s 探测模型失败：%T", vendor.ID(), errModels)
-		return core.OKEnvelope(pluginapi.ModelResponse{Provider: providerKey})
-	}
-	// 顺手写入控制台回读缓存（官方 ID，未过滤/未换别名）。
-	//
-	// 宿主加载每个凭证文件都会走这条 RPC，因此插件启动后不再依赖 static 探测
-	// 的时序：控制台列表不会因为探测还没跑完而缺整家供应商。
-	// 空清单不写缓存：供应商在探测失败时按契约返回空结果（让宿主淘汰坏凭证），
-	// 若照样覆盖，一次瞬时失败就会把整家供应商从控制台抹掉。
-	if !a.models.CacheProbedModels(vendor.ID(), models) {
+		logger.Info("按授权查模型：%s 探测失败，回落到缓存 %d 个模型：%T",
+			vendor.ID(), len(cached), errModels)
+		// 回退只读已有目录，避免用本次失败探测的空倍率覆盖缓存或刷新成功时间。
+		models = cached
+	} else if !a.models.CacheProbedModels(vendor.ID(), models) {
+		// 只缓存成功探测的官方清单，空清单交给宿主淘汰坏凭证。
 		logger.Info("按授权查模型：%s 未返回模型（宿主将丢弃该凭证）", vendor.ID())
 	}
 	return core.OKEnvelope(pluginapi.ModelResponse{
