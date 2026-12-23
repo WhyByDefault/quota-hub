@@ -234,7 +234,7 @@ func fetchTicketCredentials(ctx context.Context, ticketURL, ticketID, secret str
 	}
 	if resp.StatusCode >= 400 {
 		note := describeUpstream(resp.StatusCode, body)
-		logger.Debug("codearts：票据未就绪 %s", note)
+		logger.Debug("codearts：票据未就绪（状态=%d，响应=%d 字节）", resp.StatusCode, len(body))
 		return ticketPollResult{Note: note}, nil
 	}
 

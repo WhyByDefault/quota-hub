@@ -53,7 +53,8 @@ plugins:
       log_level: "info"
       log_to_host: true
       host_log_file: "/data/auths/logs/main.log"
-      host_log_level: "info"
+      # 宿主文件仅镜像 ERROR，插件 stderr 保留 INFO。
+      host_log_level: "error"
       # 默认关闭自动任务，避免刚启动就产生上游流量；需要时在控制台或此处开启。
       auto_checkin: false
       auto_tasks: false

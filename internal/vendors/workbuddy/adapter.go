@@ -479,7 +479,7 @@ func (v *adapter) LoginPoll(ctx context.Context, state string) (*pluginapi.AuthL
 	if errAccount != nil {
 		// token 已拿到但账号信息失败：用最小信息落盘，让用户至少能用起来
 		// （账号信息会在后续刷新时补齐）。
-		logger.Error("换取令牌后拉取账号信息失败：%v", errAccount)
+		logger.Error("换取令牌后拉取账号信息失败：%T", errAccount)
 	}
 	credential := &Credential{
 		AccessToken:  accessToken,
@@ -501,8 +501,7 @@ func (v *adapter) LoginPoll(ctx context.Context, state string) (*pluginapi.AuthL
 		}, nil
 	}
 	RemoveLoginSession(v.Env.Logins, state)
-	logger.Info("workbuddy 登录完成：%s（供应商=%s）",
-		core.FirstNonEmpty(credential.NicknameValue(), credential.UIDValue()), v.ID())
+	logger.Info("workbuddy 登录完成（供应商=%s）", v.ID())
 	return &pluginapi.AuthLoginPollResponse{
 		Status: pluginapi.AuthLoginStatusSuccess,
 		Auth: pluginapi.AuthData{

@@ -586,7 +586,7 @@ func (c *Catalog) probeVendor(vendor core.Vendor, done chan struct{}, force bool
 
 	wrote := false
 	if errModels != nil {
-		logger.Info("模型：%s 控制台探测失败：%v", vendorID, errModels)
+		logger.Info("模型：%s 控制台探测失败：%T", vendorID, errModels)
 	} else {
 		wrote = c.CacheProbedModels(vendorID, models)
 		if wrote {
@@ -1177,7 +1177,7 @@ func (c *Catalog) StaticModels(ctx context.Context) ([]pluginapi.ModelInfo, erro
 	for _, vendor := range vendors {
 		vendorID := vendor.ID()
 		if errModels, failed := errs[vendorID]; failed {
-			logger.Info("模型：%s 探测失败：%v", vendorID, errModels)
+			logger.Info("模型：%s 探测失败：%T", vendorID, errModels)
 			if firstErr == nil {
 				firstErr = errModels
 			}
@@ -1215,7 +1215,7 @@ func (c *Catalog) RefreshFromUpstream(ctx context.Context) (int, error) {
 	for _, vendor := range vendors {
 		vendorID := vendor.ID()
 		if errModels, failed := errs[vendorID]; failed {
-			logger.Info("模型：刷新 %s 失败：%v", vendorID, errModels)
+			logger.Info("模型：刷新 %s 失败：%T", vendorID, errModels)
 			if firstErr == nil {
 				firstErr = errModels
 			}

@@ -246,7 +246,7 @@ func FetchModels(ctx context.Context, cred *Credential) ([]Model, error) {
 	}()
 	waitGroup.Wait()
 	if errBenefit != nil {
-		logger.Debug("codearts：拉取福利模型清单失败：%v", errBenefit)
+		logger.Debug("codearts：拉取福利模型清单失败：%T", errBenefit)
 		benefitModels = nil
 	}
 	return modelsFromCatalog(body, errFetch, benefitModels)

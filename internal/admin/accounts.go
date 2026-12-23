@@ -166,8 +166,8 @@ func (s *Service) listAccountSummaries(ctx context.Context, callbackID string) [
 	// 账号可能跨零点算出不同的「今天」。
 	today := s.tasks.Today()
 	loaded, failures := s.pool.Load(ctx, callbackID, auth.Options{IncludeDisabled: true})
-	for _, failure := range failures {
-		logger.Debug("跳过账号 %s：%s", core.FirstNonEmpty(failure.Entry.Name, failure.Entry.ID), failure.Message)
+	if len(failures) > 0 {
+		logger.Debug("跳过 %d 个不可用账号", len(failures))
 	}
 	out := make([]accountSummary, 0, len(loaded))
 	for _, account := range loaded {
@@ -402,7 +402,7 @@ func (s *Service) deleteAuthFile(ctx context.Context, callbackID string, entry c
 		return fmt.Errorf("删除文件失败：%w", errRemove)
 	}
 	s.purgeAccountState(raw, filepath.Base(targetPath))
-	logger.Info("已删除授权文件 %s（供应商=%s）", filepath.Base(targetPath),
+	logger.Info("已删除授权文件（供应商=%s）",
 		credentialVendorLabel(s.registry, raw, filepath.Base(targetPath)))
 	return nil
 }
@@ -461,7 +461,7 @@ func (s *Service) setAuthDisabled(ctx context.Context, callbackID string, entry 
 	if errSave := s.saveAuthFile(callbackID, filepath.Base(targetPath), updated); errSave != nil {
 		return errSave
 	}
-	logger.Info("授权文件 %s 停用=%t（供应商=%s）", filepath.Base(targetPath), disabled,
+	logger.Info("授权文件停用=%t（供应商=%s）", disabled,
 		credentialVendorLabel(s.registry, raw, filepath.Base(targetPath)))
 	return nil
 }
@@ -543,7 +543,7 @@ func (s *Service) handleAccountAddRequest(req pluginapi.ManagementRequest) plugi
 	if errSave := s.saveAuthFile(callbackID, fileName, rawJSON); errSave != nil {
 		return JSONResponse(http.StatusInternalServerError, map[string]any{"ok": false, "error": errSave.Error()})
 	}
-	logger.Info("已为供应商 %s 添加授权文件 %s", fileName, vendor.ID())
+	logger.Info("已为供应商 %s 添加授权文件", vendor.ID())
 	return JSONResponse(http.StatusOK, map[string]any{"ok": true, "auth_id": fileName, "message": "账号保存成功"})
 }
 
@@ -592,7 +592,7 @@ func (s *Service) handleAccountAliasRequest(req pluginapi.ManagementRequest) plu
 		}
 		current.AccountAliases[fileID] = alias
 	})
-	logger.Info("账号 %s 别名：%q", fileID, alias)
+	logger.Info("已更新账号别名（已清除=%t）", alias == "")
 	return JSONResponse(http.StatusOK, map[string]any{"ok": true, "alias": alias})
 }
 

@@ -628,9 +628,9 @@ func (v *adapter) fetchPlanSnapshot(ctx context.Context, cred *Credential) planS
 			// 429 是软限流：营销通道只是兜底，降级后页面照样能用，记 Debug
 			// 别把 info 日志刷满（实测每轮都撞）。其它错误才是真故障。
 			if core.IsRetryableFailure(errMarketing) {
-				logger.Debug("zcode 营销触达受限，已降级：%v", errMarketing)
+				logger.Debug("zcode 营销触达受限，已降级：%T", errMarketing)
 			} else {
-				logger.Error("zcode 营销触达失败：%v", errMarketing)
+				logger.Error("zcode 营销触达失败：%T", errMarketing)
 			}
 		}
 	}
@@ -1432,7 +1432,7 @@ func (v *adapter) ensureActivation(ctx context.Context, cred *Credential) string
 	for _, element := range activationElements {
 		if err := postActivationEvent(ctx, cred, activationEventBody(element, cred, userID)); err != nil {
 			v.activations.forget(userID)
-			logger.Info("zcode 激活上报失败（%s）：%v", element, err)
+			logger.Info("zcode 激活上报失败（%s）：%T", element, err)
 			return err.Error()
 		}
 	}

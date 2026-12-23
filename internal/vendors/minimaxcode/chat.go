@@ -1240,7 +1240,7 @@ func AgentHostFor(r Region, override string) string {
 		if isSafeUpstreamHost(trimmed) {
 			return trimmed
 		}
-		logger.Info("minimaxcode：拒绝不安全的 base_url override，回落默认域：%q", trimmed)
+		logger.Info("minimaxcode：拒绝不安全的 base_url override，回落默认域")
 	}
 	if r == RegionCN {
 		return AgentHostCN

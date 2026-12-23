@@ -81,8 +81,7 @@ func (a *App) handleAuthParse(request []byte) ([]byte, error) {
 		return nil, core.NewPluginError("credential_invalid", errCredential.Error(), http.StatusUnprocessableEntity)
 	}
 
-	logger.Info("已解析授权 %s（供应商=%s）",
-		core.FirstNonEmpty(credential.LabelValue(), rpc.FileName, rpc.Path), vendor.ID())
+	logger.Info("已解析授权（供应商=%s）", vendor.ID())
 
 	auth, errAuth := buildAuthDataFor(vendor, credential, rpc.FileName, rpc.RawJSON)
 	if errAuth != nil {
@@ -221,11 +220,11 @@ func (a *App) handleAuthRefresh(request []byte) ([]byte, error) {
 	updated, refreshed, errRefresh := core.RefreshVendor(vendor, ctx, credential)
 	if errRefresh != nil {
 		if isCredentialRejected(errRefresh) {
-			logger.Error("%s 的授权刷新被拒绝：%v", rpc.AuthID, errRefresh)
+			logger.Error("授权刷新被拒绝（供应商=%s）：%T", vendor.ID(), errRefresh)
 			return nil, core.ToPluginError(errRefresh)
 		}
 		// 抖动或未知错误：保留原凭证，稍后重试。
-		logger.Debug("%s 的授权刷新延后：%v", rpc.AuthID, errRefresh)
+		logger.Debug("授权刷新延后（供应商=%s）：%T", vendor.ID(), errRefresh)
 		auth, errData := a.refreshedAuthData(rpc, rpc.StorageJSON, credential)
 		if errData != nil {
 			return nil, errData
@@ -244,7 +243,7 @@ func (a *App) handleAuthRefresh(request []byte) ([]byte, error) {
 			storage = merged
 		}
 	}
-	logger.Info("%s 授权刷新成功（供应商=%s 已刷新=%t）", rpc.AuthID, vendor.ID(), refreshed)
+	logger.Info("授权刷新成功（供应商=%s 已刷新=%t）", vendor.ID(), refreshed)
 	auth, errData := a.refreshedAuthData(rpc, storage, updated)
 	if errData != nil {
 		return nil, errData
@@ -731,7 +730,7 @@ func (a *App) saveRefreshedCredential(ctx context.Context, callbackID string, ve
 		// SaveAuth 内部做 uid 归一，返回实际写给宿主的 JSON。
 		saved, errSave := hostbridge.SaveAuth(callbackID, name, payload)
 		if errSave != nil {
-			logger.Debug("保活 %s：宿主授权保存失败：%v", entry.Name, errSave)
+			logger.Debug("保活：宿主授权保存失败（%T）", errSave)
 		}
 		payload = saved
 	} else {
@@ -742,12 +741,12 @@ func (a *App) saveRefreshedCredential(ctx context.Context, callbackID string, ve
 	// 截断的 JSON。rename 在同一文件系统内是原子的，宿主只会看到旧版或新版。
 	tmp := targetPath + ".tmp"
 	if errWrite := os.WriteFile(tmp, payload, 0o600); errWrite != nil {
-		logger.Debug("保活 %s：写入凭证文件失败：%v", entry.Name, errWrite)
+		logger.Debug("保活：写入凭证文件失败（%T）", errWrite)
 		return
 	}
 	if errRename := os.Rename(tmp, targetPath); errRename != nil {
 		_ = os.Remove(tmp)
-		logger.Debug("保活 %s：替换凭证文件失败：%v", entry.Name, errRename)
+		logger.Debug("保活：替换凭证文件失败（%T）", errRename)
 	}
 }
 

@@ -6,7 +6,35 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"freetier2api-plugin/internal/logger"
 )
+
+func TestExtractDeltaLogsResponseSummary(t *testing.T) {
+	level := logger.CurrentLevel()
+	logger.SetLevel("debug")
+	t.Cleanup(func() { logger.SetLevel(level) })
+
+	_, since := logger.Snapshot(0, 1)
+	ExtractDelta(`{"invalid":synthetic-private-content}`)
+	ExtractDelta(`{"headers":{"Cookie":"synthetic-private-content"}}`)
+	ExtractDelta(`{"body":"{\"detail\":\"synthetic-private-content\"}"}`)
+	ExtractDelta(`{"statusCodeValue":500,"body":"synthetic-private-content"}`)
+	entries, _ := logger.Snapshot(since, 200)
+
+	count := 0
+	for _, entry := range entries {
+		if strings.Contains(entry.Message, "synthetic-private-content") {
+			t.Fatal("流解析日志泄露响应正文")
+		}
+		if strings.HasPrefix(entry.Message, "[delta] ") {
+			count++
+		}
+	}
+	if count != 4 {
+		t.Fatalf("预期 4 条流解析日志，实际 %d 条", count)
+	}
+}
 
 func TestReadQoderResponseBodyLimit(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

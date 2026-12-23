@@ -22,7 +22,6 @@ import (
 	"sync"
 	"time"
 
-	"freetier2api-plugin/internal/core"
 	"freetier2api-plugin/internal/hostbridge"
 	"freetier2api-plugin/internal/logger"
 )
@@ -331,33 +330,30 @@ func fetchCatalog(ctx context.Context, cred *Credential, cfg Config) (catalogEnt
 	client := hostbridge.Client(ctx, 15*time.Second)
 	resp, errDo := client.Do(req)
 	if errDo != nil {
-		logger.Info("trae 目录：%s 请求失败：%v", cfg.VendorID, errDo)
+		logger.Info("trae 目录：%s 请求失败：%T", cfg.VendorID, errDo)
 		return catalogEntry{}, false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, errRead := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode != http.StatusOK {
-		logger.Info("trae 目录：%s 状态=%d 响应体=%s", cfg.VendorID, resp.StatusCode, core.Truncate(string(raw), 512))
+		logger.Info("trae 目录：%s 状态=%d，响应=%d 字节", cfg.VendorID, resp.StatusCode, len(raw))
 		return catalogEntry{}, false
 	}
 	if errRead != nil {
-		logger.Info("trae 目录：%s 读取响应体失败：%v", cfg.VendorID, errRead)
+		logger.Info("trae 目录：%s 读取响应体失败：%T", cfg.VendorID, errRead)
 		return catalogEntry{}, false
 	}
 	var parsed catalogResponse
 	if errJSON := json.Unmarshal(raw, &parsed); errJSON != nil {
-		logger.Info("trae 目录：%s 解析失败：%v 响应体=%s", cfg.VendorID, errJSON, core.Truncate(string(raw), 512))
+		logger.Info("trae 目录：%s 解析失败（响应=%d 字节）", cfg.VendorID, len(raw))
 		return catalogEntry{}, false
 	}
 
 	models, metadata := catalogEntries(parsed.ConfigInfoList)
 	entry := catalogEntry{models: models, metadata: metadata, fetchedAt: time.Now()}
 	if len(entry.models) == 0 {
-		// 上游偶尔会整体降级（例如构建号低于门控时只回旧清单）。把条目摘要
-		// 打出来，才能区分「目录结构变了」和「版本号被降级」。
-		logger.Info("trae 目录：%s 过滤后为空（function=%s code=%s，原始 %d 条）：%s",
-			cfg.VendorID, cfg.Function, cfg.IDEVersionCode, len(parsed.ConfigInfoList),
-			summarizeCatalog(parsed.ConfigInfoList))
+		logger.Info("trae 目录：%s 过滤后为空（function=%s code=%s，原始 %d 条）",
+			cfg.VendorID, cfg.Function, cfg.IDEVersionCode, len(parsed.ConfigInfoList))
 		return catalogEntry{}, false
 	}
 	return entry, true
@@ -457,21 +453,6 @@ func disabled(doc map[string]json.RawMessage) bool {
 		return false
 	}
 	return !enabled
-}
-
-// summarizeCatalog 生成原始条目摘要，只含分类字段、不涉及凭证。
-func summarizeCatalog(items []catalogItem) string {
-	const limit = 20
-	parts := make([]string, 0, min(len(items), limit))
-	for index, item := range items {
-		if index >= limit {
-			parts = append(parts, fmt.Sprintf("...(+%d)", len(items)-limit))
-			break
-		}
-		parts = append(parts, fmt.Sprintf("%s[usage=%s,switch=%t,custom=%t]",
-			item.ConfigName, item.Usage, item.ConfigSwitch, item.CustomModels != nil))
-	}
-	return strings.Join(parts, ", ")
 }
 
 // FetchModels 返回该凭证账号可用模型清单（直接来自上游目录，不跨调用缓存）。

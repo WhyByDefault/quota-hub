@@ -472,7 +472,7 @@ func emitStreamChunk(callbackID, streamID string, payload []byte) error {
 		Payload:  payload,
 	})
 	if errCall != nil {
-		logger.Debug("推送流数据失败：%v", errCall)
+		logger.Debug("推送流数据失败：%T", errCall)
 	}
 	return errCall
 }
@@ -487,7 +487,7 @@ func closeStream(callbackID, streamID, failure string) {
 		payload["error"] = failure
 	}
 	if _, errCall := hostbridge.Call(callbackID, pluginabi.MethodHostStreamClose, payload); errCall != nil {
-		logger.Debug("关闭流失败：%v", errCall)
+		logger.Debug("关闭流失败：%T", errCall)
 	}
 }
 
@@ -516,7 +516,7 @@ func closeStreamWithError(callbackID, streamID string, errClose error) {
 		payload["error"] = message
 	}
 	if _, errCall := hostbridge.Call(callbackID, pluginabi.MethodHostStreamClose, payload); errCall != nil {
-		logger.Debug("关闭流失败：%v", errCall)
+		logger.Debug("关闭流失败：%T", errCall)
 	}
 }
 

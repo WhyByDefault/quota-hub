@@ -216,21 +216,21 @@ func TestChannelRejectedMessageFoldsMultilingualBody(t *testing.T) {
 	}
 }
 
-// TestChannelRejectedKeepsRawBodyInLog 验证拦截证据进日志。
-//
-// 消息折叠后正文不再随错误返回；日志必须留全量原文（含 requestId），
-// 否则 Issue #42 截图里的信息在排障时会彻底丢失。
-func TestChannelRejectedKeepsRawBodyInLog(t *testing.T) {
+func TestChannelRejectedLogsResponseSummary(t *testing.T) {
+	const body = `{"code":11128,"msg":"Illegal API invocation from an unapproved channel","requestId":"synthetic-private-request"}`
 	_, since := logger.Snapshot(0, 1)
-	enrichClassifyError(http.StatusInternalServerError, channelRejectedBody, http.Header{})
+	enrichClassifyError(http.StatusInternalServerError, body, http.Header{})
 	entries, _ := logger.Snapshot(since, 200)
+	found := false
 	for _, entry := range entries {
-		if strings.Contains(entry.Message, "channel verification") &&
-			strings.Contains(entry.Message, "01a176819f987048670eda9f9a912d5") {
-			return
+		if strings.Contains(entry.Message, "unapproved channel") || strings.Contains(entry.Message, "synthetic-private-request") {
+			t.Fatal("渠道拦截日志泄露响应正文")
 		}
+		found = found || strings.Contains(entry.Message, "上游渠道校验拒绝该请求（状态=500，响应=")
 	}
-	t.Fatalf("channel rejection must be logged with the upstream requestId, got %d entries", len(entries))
+	if !found {
+		t.Fatal("缺少渠道拦截响应摘要")
+	}
 }
 
 // TestChannelRejectedFallsBackToRawBody 验证非 JSON 正文不会被折叠吞掉。

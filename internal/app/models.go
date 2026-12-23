@@ -56,7 +56,7 @@ func (a *App) handleModelForAuth(request []byte) ([]byte, error) {
 	ctx := hostbridge.WithCallbackID(context.Background(), rpc.HostCallbackID)
 	credential, vendor, errResolve := a.resolveVendorCredential(ctx, rpc.HostCallbackID, rpc.StorageJSON, rpc.AuthID, rpc.Attributes)
 	if errResolve != nil {
-		logger.Debug("按授权查模型：%s 无可用凭证：%v", rpc.AuthID, errResolve)
+		logger.Debug("按授权查模型：无可用凭证（%T）", errResolve)
 		return core.OKEnvelope(pluginapi.ModelResponse{Provider: providerKey})
 	}
 	if !a.models.RealmEnabled(vendor.Region()) {
@@ -72,13 +72,13 @@ func (a *App) handleModelForAuth(request []byte) ([]byte, error) {
 		// 计费通道类供应商（core.ModelFallbackVeto）例外：那份清单即权限判据，
 		// 探测失败必须如实报空。
 		if cached := a.models.Registered(vendor.ID()); len(cached) > 0 && !core.VetoesModelFallback(vendor) {
-			logger.Info("按授权查模型：%s 探测失败，回落到缓存 %d 个模型：%v",
+			logger.Info("按授权查模型：%s 探测失败，回落到缓存 %d 个模型：%T",
 				vendor.ID(), len(cached), errModels)
 			models, errModels = cached, nil
 		}
 	}
 	if errModels != nil {
-		logger.Debug("按授权查模型：%s 探测模型失败：%v", vendor.ID(), errModels)
+		logger.Debug("按授权查模型：%s 探测模型失败：%T", vendor.ID(), errModels)
 		return core.OKEnvelope(pluginapi.ModelResponse{Provider: providerKey})
 	}
 	// 顺手写入控制台回读缓存（官方 ID，未过滤/未换别名）。
@@ -88,8 +88,7 @@ func (a *App) handleModelForAuth(request []byte) ([]byte, error) {
 	// 空清单不写缓存：供应商在探测失败时按契约返回空结果（让宿主淘汰坏凭证），
 	// 若照样覆盖，一次瞬时失败就会把整家供应商从控制台抹掉。
 	if !a.models.CacheProbedModels(vendor.ID(), models) {
-		logger.Info("按授权查模型：%s 未返回 %s 的模型（宿主将丢弃该凭证）",
-			vendor.ID(), rpc.AuthID)
+		logger.Info("按授权查模型：%s 未返回模型（宿主将丢弃该凭证）", vendor.ID())
 	}
 	return core.OKEnvelope(pluginapi.ModelResponse{
 		Provider: providerKey,
