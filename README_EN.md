@@ -47,18 +47,17 @@ A native dynamic library plugin that connects multiple free-tier AI providers to
 
 ## Quick Start
 
-### Option 1: Build from Source (Currently Recommended)
+### Option 1: Download a Prebuilt Release (Recommended)
 
-The CPA v8.1.27 plugin host uses the Go 1.26 series (the official `eceasy/cli-proxy-api:v8.1.27` image is actually built with Go 1.26.12); the plugin is always built with the Debian glibc image `golang:1.26.10` from the same series and communicates with the host through the C ABI, so the patch-version difference does not affect loading. Use the bundled Docker build script `./scripts/build.sh` (requires Docker; internally uses `./scripts/godocker.sh` with the `golang:1.26.10` Debian glibc image to test and build; Alpine musl is forbidden), or run `go build -buildmode=c-shared` directly when Go 1.26.10 and a C compiler (`CGO_ENABLED=1`) are available locally. The Dockerfile aligns with CI by using `-trimpath` and optional `-X main.pluginVersion`, while `scripts/build.sh` currently passes only `-s -w`:
+The `freetier` entry in the CPA plugin store still points to the original repository, which is no longer available. One-click installation will fail. Install manually by downloading the ZIP archive for the **CPA host's operating system and architecture** from the quota-hub [Releases](https://github.com/WhyByDefault/quota-hub/releases) page. Pushing a `v*` tag triggers CI to build and publish archives for these three platforms. [v0.2.0](https://github.com/WhyByDefault/quota-hub/releases/tag/v0.2.0) includes the following files.
 
-```bash
-git clone https://github.com/WhyByDefault/quota-hub.git
-cd quota-hub
-# The example script below requires Docker (uses ./scripts/godocker.sh with the golang:1.26.10 container)
-./scripts/build.sh
-```
+| CPA host platform | v0.2.0 archive | Library in the archive |
+| --- | --- | --- |
+| Linux x86-64 (`linux_amd64`) | `freetier_0.2.0_linux_amd64.zip` | `freetier.so` |
+| Linux ARM64 (`linux_arm64`) | `freetier_0.2.0_linux_arm64.zip` | `freetier.so` |
+| Windows x64 (`windows_amd64`) | `freetier_0.2.0_windows_amd64.zip` | `freetier.dll` |
 
-The Docker build script `./scripts/build.sh` writes its output to `dist/freetier.<so|dylib|dll>` (for a native `go build -buildmode=c-shared`, pass `-o freetier.<so|dylib|dll>`). Place it in the CPA plugins directory and enable it in `config.yaml`:
+The same release includes `checksums.txt` with SHA-256 checksums for the ZIP files. Extract the library to the CPA plugins directory (`plugins.dir`), keeping its original filename. Enable the plugin in `config.yaml`, then start or restart CPA.
 
 ```yaml
 plugins:
@@ -70,11 +69,27 @@ plugins:
       enabled_realms: "cn,global"
 ```
 
-### Option 2: Prebuilt Release Dynamic Library (Available After Release)
+There are currently no prebuilt **macOS** archives because the Darwin release builds were removed from CI. To run CPA natively on macOS, build `freetier.dylib` as described in Option 2. You can also run CPA on any of the platforms in the table and use its archive. If CPA runs in a Linux container under Docker, choose the Linux archive that matches the container's architecture.
 
-`WhyByDefault/quota-hub` does not publish prebuilt release archives yet; prefer the source build above for now. Once [Releases](https://github.com/WhyByDefault/quota-hub/releases) publish platform archives, extract the shared library (`freetier.so` / `freetier.dll`) into the CPA plugins directory and enable it as shown in `config.yaml` above.
+> Linux x86-64 releases are built on `ubuntu-24.04` to avoid newer GCC versions emitting AVX instructions for `runtime/cgo`, which can cause `SIGILL` when loading the library on older x86-64 CPUs without AVX (such as the Intel J4125).
 
-> **x86-64 compatibility note**: Linux release builds are pinned to `ubuntu-24.04` (or the Debian `golang:1.26.10` container) to prevent newer distro gcc from generating AVX instructions for `runtime/cgo`, which causes `dlopen` to fail with `SIGILL` on older x86-64 CPUs without AVX (such as the Intel J4125).
+### Option 2: Build from Source (Alternative)
+
+The official CPA v8.1.27 image (`eceasy/cli-proxy-api:v8.1.27`) uses Go 1.26.12. The plugin is built with Go 1.26.10 from the same series and communicates with CPA through the C ABI. To build the Linux plugin, use the repository's `./scripts/build.sh` script (requires Docker). It tests and builds in the Debian glibc image `golang:1.26.10` and writes `dist/freetier.so` in the repository. Use an architecture that matches the CPA host and build with Debian glibc.
+
+```bash
+git clone https://github.com/WhyByDefault/quota-hub.git
+cd quota-hub
+./scripts/build.sh
+```
+
+To build the plugin for CPA running natively on macOS, clone the repository and run the following command on macOS with Go 1.26.10 and a native C compiler.
+
+```bash
+CGO_ENABLED=1 go build -buildmode=c-shared -o freetier.dylib .
+```
+
+For native builds on other platforms, use Go 1.26.10 and a native C compiler, and set the output filename to `freetier.so` or `freetier.dll` as appropriate. Place the resulting library in the CPA plugins directory, then configure and start CPA as described in Option 1.
 
 ### Option 3: Docker Compose (Local One-Command Run)
 
@@ -86,7 +101,7 @@ cp config.example.yaml config.yaml
 docker compose up --build -d
 ```
 
-- **Build and runtime stay separate**: `Dockerfile` builds `freetier.so` with `golang:1.26.10` from the same Go 1.26 series as the host, using the Debian glibc toolchain (it only COPYs the required build inputs `go.mod`, `main.go`, `cgo.go`, `cpasdk/`, and `internal/`, never the whole repository context); the one-shot `freetier-plugin` service copies the library into a shared volume mounted by `cli-proxy-api`. The runtime image is pinned to the official `eceasy/cli-proxy-api:v8.1.27` (ABI-aligned Schema 13), and no CPA source is merged into this repository. Set the `FREETIER_PLUGIN_VERSION` environment variable before building to inject a release version (`-X main.pluginVersion`). Note that every re-run of the one-shot build service overwrites the artifact in the shared volume, so an already running CPA container must be restarted/recreated after changing `VERSION` (for example `docker compose up -d --force-recreate cli-proxy-api`, or `down` then `up`).
+- **Build and runtime stay separate**: `Dockerfile` builds `freetier.so` with `golang:1.26.10` from the same Go 1.26 series as the host, using the Debian glibc toolchain (it only COPYs the required build inputs `go.mod`, `main.go`, `cgo.go`, `cpasdk/`, and `internal/`, never the whole repository context); the one-shot `freetier-plugin` service copies the library into a shared volume mounted by `cli-proxy-api`. The runtime image is pinned to the official `eceasy/cli-proxy-api:v8.1.27` (ABI-aligned Schema 13), and no CPA source is merged into this repository. Set the `FREETIER_PLUGIN_VERSION` environment variable before building to inject a release version (`-X main.pluginVersion`). Note that every re-run of the one-shot build service overwrites the artifact in the shared volume, so an already running CPA container must be restarted/recreated after changing `FREETIER_PLUGIN_VERSION` and rebuilding the plugin (for example `docker compose up -d --force-recreate cli-proxy-api`, or `down` then `up`).
 - **Loopback only**: the port mapping is fixed to `127.0.0.1:8317:8317`. Because Docker bridge forwarding means requests do not originate from `127.0.0.1`, the template sets `management.allow-remote: true` so the plugin console can call the management API; the management API still enforces the `secret-key`, so **replace the placeholder keys before starting**. Note that on Docker Engine versions before 28.0.0, hosts on the same network may still reach ports published to localhost, so prefer Docker Engine 28.0.0+ or restrict access yourself. Evaluate and adjust the mapping and authentication yourself before exposing it on a LAN; exposing it directly to the public internet is not recommended.
 - **Mounts and persistence**: `./config.yaml` is mounted as a writable single file (CPA rewrites the generated `server-id` and the bcrypt hash of `management.secret-key` in place on startup, so copy the template to a real file first); `./freetier/auths` is mounted at `/data/auths` (credential directory) and `./freetier/freetier` at `/data/freetier` (plugin `state_dir`). These runtime files and the `freetier/` directory are all in `.gitignore`.
 - **CPA log files**: `main.log`, separate error logs, and temporary request-body files share the 32 MiB tmpfs at `/CLIProxyAPI/logs`. If it fills up, diagnostic writes can fail. With ordinary request logging disabled, CPA v8.1.27 can still capture failed request and response bodies in `error-*.log`. Authorized administrators can download them while the container runs. The example retains up to three error files and clears the temporary mount when the container stops.

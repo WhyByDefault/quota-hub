@@ -47,18 +47,17 @@
 
 ## 快速开始
 
-### 方式一：源码编译（当前推荐）
+### 方式一：下载预编译 Release 动态库（推荐）
 
-CPA v8.1.27 的插件宿主使用 Go 1.26 系列（官方镜像 `eceasy/cli-proxy-api:v8.1.27` 实际以 Go 1.26.12 构建）；插件固定使用同系列的 Debian glibc 镜像 `golang:1.26.10` 构建，与宿主通过 C ABI 通信，补丁号差异不影响加载。可使用仓库内置的 Docker 构建脚本 `./scripts/build.sh`（依赖 Docker，内部经 `./scripts/godocker.sh` 使用 `golang:1.26.10` Debian glibc 镜像测试并构建，禁止使用 Alpine musl），或在本机具备 Go 1.26.10 与 C 编译器（启用 `CGO_ENABLED=1`）时直接执行 `go build -buildmode=c-shared`。Dockerfile 与 CI 对齐使用 `-trimpath` 与可选 `-X main.pluginVersion`，`scripts/build.sh` 目前只传 `-s -w`：
+CPA 插件商店的 `freetier` 条目仍指向已失效的原仓库，一键安装会失败。请从 quota-hub 的 [Releases](https://github.com/WhyByDefault/quota-hub/releases) 下载与 **CPA 宿主系统及架构** 匹配的 ZIP 归档，手动安装。推送 `v*` 标签会触发 CI 构建并发布这三个平台的归档。[v0.2.0](https://github.com/WhyByDefault/quota-hub/releases/tag/v0.2.0) 已发布以下文件。
 
-```bash
-git clone https://github.com/WhyByDefault/quota-hub.git
-cd quota-hub
-# 下方示例脚本依赖 Docker（经 ./scripts/godocker.sh 调用 golang:1.26.10 容器）
-./scripts/build.sh
-```
+| CPA 宿主平台 | v0.2.0 归档 | 解压后的动态库 |
+| --- | --- | --- |
+| Linux x86-64（`linux_amd64`） | `freetier_0.2.0_linux_amd64.zip` | `freetier.so` |
+| Linux ARM64（`linux_arm64`） | `freetier_0.2.0_linux_arm64.zip` | `freetier.so` |
+| Windows x64（`windows_amd64`） | `freetier_0.2.0_windows_amd64.zip` | `freetier.dll` |
 
-Docker 构建脚本 `./scripts/build.sh` 的编译产物输出至 `dist/freetier.<so|dylib|dll>`（本机直接执行 `go build -buildmode=c-shared` 时请通过 `-o` 指定 `freetier.<so|dylib|dll>` 输出路径），将其放入 CPA 插件目录并在 `config.yaml` 中启用：
+同一 Release 的 `checksums.txt` 提供各 ZIP 的 SHA-256 校验和。解压后将动态库按原文件名放入 CPA 的插件目录（`plugins.dir`），在 `config.yaml` 中启用插件，然后启动或重启 CPA。
 
 ```yaml
 plugins:
@@ -70,11 +69,27 @@ plugins:
       enabled_realms: "cn,global"
 ```
 
-### 方式二：预编译 Release 动态库（发布后可用）
+**macOS**：CI 已下线 Darwin 发布构建，当前无 macOS 预编译归档。原生运行 CPA 时可按方式二在 macOS 上编译 `freetier.dylib`，也可在上表列出的平台运行 CPA 并使用对应归档。若 CPA 在 Docker 的 Linux 容器内运行，应选择与容器架构匹配的 Linux 归档。
 
-当前 `WhyByDefault/quota-hub` 尚未发布预编译 Release 归档，请优先使用上方的源码编译方式；待 [Releases](https://github.com/WhyByDefault/quota-hub/releases) 发布对应平台归档包后，可直接解压其中的动态库（`freetier.so` / `freetier.dll`）放入 CPA 插件目录并按上述 `config.yaml` 启用。
+> **x86-64 兼容性说明**：Linux Release 在 `ubuntu-24.04` 上构建，避免较新发行版的 GCC 为 `runtime/cgo` 生成 AVX 指令，导致无 AVX 的旧 x86-64 CPU（如 Intel J4125）加载时出现 `SIGILL`。
 
-> **x86-64 兼容性说明**：Linux 发行构建固定使用 `ubuntu-24.04`（或 Debian `golang:1.26.10` 容器）编译，避免较新发行版 gcc 为 `runtime/cgo` 生成 AVX 指令，导致在无 AVX 的旧 x86-64 CPU（如 Intel J4125）上 `dlopen` 报 `SIGILL`。
+### 方式二：源码编译（备选）
+
+CPA v8.1.27 的官方镜像 `eceasy/cli-proxy-api:v8.1.27` 使用 Go 1.26.12，插件构建使用同系列的 Go 1.26.10，通过 C ABI 与宿主通信。构建 Linux 插件可使用仓库脚本 `./scripts/build.sh`（需要 Docker）。脚本在 Debian glibc 镜像 `golang:1.26.10` 中测试和编译，将产物写入仓库的 `dist/freetier.so`。请使用与 CPA 宿主匹配的架构和 Debian glibc 构建环境。
+
+```bash
+git clone https://github.com/WhyByDefault/quota-hub.git
+cd quota-hub
+./scripts/build.sh
+```
+
+如果要为原生 macOS 的 CPA 构建插件，克隆仓库后在 macOS 上用 Go 1.26.10 和本机 C 编译器执行以下命令。
+
+```bash
+CGO_ENABLED=1 go build -buildmode=c-shared -o freetier.dylib .
+```
+
+在其他平台原生编译时也使用 Go 1.26.10 和本机 C 编译器，输出文件名按平台指定为 `freetier.so` 或 `freetier.dll`。将生成的动态库放入 CPA 的插件目录，再按方式一配置并启动 CPA。
 
 ### 方式三：Docker Compose（本地一键启动）
 
@@ -86,7 +101,7 @@ cp config.example.yaml config.yaml
 docker compose up --build -d
 ```
 
-- **构建与运行分离**：`Dockerfile` 用与宿主同在 Go 1.26 系列的 Debian glibc 镜像 `golang:1.26.10` 编译 `freetier.so`（只 COPY 编译必需的 `go.mod`、`main.go`、`cgo.go`、`cpasdk/`、`internal/`，不发送整个仓库上下文），由一次性服务 `freetier-plugin` 写入共享卷后挂载给 `cli-proxy-api`；运行时镜像固定为上游官方 `eceasy/cli-proxy-api:v8.1.27`（ABI 对齐 Schema 13），本仓库不合并 CPA 源码。需要注入发行版本号时可在构建前设置环境变量 `FREETIER_PLUGIN_VERSION`（对应 `-X main.pluginVersion`）；注意一次性构建服务每次重跑都会覆盖共享卷中的产物，已运行的 CPA 实例更新 `VERSION` 后需重启/重建 CPA 容器才能生效（如 `docker compose up -d --force-recreate cli-proxy-api`，或先 `down` 再 `up`）。
+- **构建与运行分离**：`Dockerfile` 用与宿主同在 Go 1.26 系列的 Debian glibc 镜像 `golang:1.26.10` 编译 `freetier.so`（只 COPY 编译必需的 `go.mod`、`main.go`、`cgo.go`、`cpasdk/`、`internal/`，不发送整个仓库上下文），由一次性服务 `freetier-plugin` 写入共享卷后挂载给 `cli-proxy-api`；运行时镜像固定为上游官方 `eceasy/cli-proxy-api:v8.1.27`（ABI 对齐 Schema 13），本仓库不合并 CPA 源码。需要注入发行版本号时可在构建前设置环境变量 `FREETIER_PLUGIN_VERSION`（对应 `-X main.pluginVersion`）；注意一次性构建服务每次重跑都会覆盖共享卷中的产物，已运行的 CPA 实例在更改 `FREETIER_PLUGIN_VERSION` 并重新构建插件后需重启/重建 CPA 容器才能生效（如 `docker compose up -d --force-recreate cli-proxy-api`，或先 `down` 再 `up`）。
 - **仅本机可访问**：端口映射固定为 `127.0.0.1:8317:8317`。Docker bridge 转发后请求来源不是 `127.0.0.1`，因此模板设置 `management.allow-remote: true` 让插件控制台能调用管理接口；管理接口仍强制校验 `secret-key`，**启动前务必替换占位密钥**。注意 Docker Engine 28.0.0 之前的版本，同网段其他主机仍可能访问发布到 localhost 的端口，建议使用 Docker Engine 28.0.0+ 或自行限制访问范围。如需局域网访问请自行评估后调整映射与鉴权，不建议直接暴露公网。
 - **挂载与持久化**：`./config.yaml` 以单文件可写方式挂载（CPA 启动时会原地回写生成的 `server-id` 与 `management.secret-key` 的 bcrypt 哈希，务必先由模板复制为真实文件）；`./freetier/auths` 挂到 `/data/auths`（凭证目录），`./freetier/freetier` 挂到 `/data/freetier`（插件 `state_dir`）。这些运行时文件与 `freetier/` 目录均已加入 `.gitignore`。
 - **宿主文件日志**：`main.log`、独立错误日志和请求体临时文件共享 `/CLIProxyAPI/logs` 的 32 MiB tmpfs。空间耗尽会丢失诊断记录。CPA v8.1.27 即使关闭普通请求日志，仍可能把失败请求及响应正文写进 `error-*.log`。授权管理员在容器运行期间可下载，示例最多保留 3 份，容器停止后清除。
