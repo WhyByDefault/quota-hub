@@ -1,0 +1,250 @@
+package app
+
+import (
+	"encoding/json"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"freetier2api-plugin/cpasdk/pluginapi"
+	"freetier2api-plugin/internal/core"
+)
+
+const (
+	routingImageHeader      = "X-Quota-Hub-Image-Input"
+	imageUnavailableCode    = "image_input_unsupported"
+	imageUnavailableMessage = "no available channel supports image input for the requested model"
+	freeRouteCost           = -2
+	unknownRouteCost        = -1
+)
+
+// handleSchedulerPick 只筛选宿主当前可用的候选。通过 ExcludeCandidates
+// 交回同档成员，让宿主继续使用已配置的负载均衡、冷却及失败重试。
+func (a *App) handleSchedulerPick(request []byte) ([]byte, error) {
+	var rpc pluginapi.SchedulerPickRequest
+	if errDecode := decodeRequest(request, &rpc); errDecode != nil {
+		return nil, core.NewPluginError("invalid_request", "invalid scheduler request", http.StatusBadRequest)
+	}
+	return core.OKEnvelope(a.pickRoute(rpc))
+}
+
+type routeChannel struct {
+	cost           float64
+	disabled       bool
+	supportsImages bool
+}
+
+func (a *App) pickRoute(rpc pluginapi.SchedulerPickRequest) pluginapi.SchedulerPickResponse {
+	cfg := a.Config()
+	image := cfg.ImageAwareRouting && http.Header(rpc.Options.Headers).Get(routingImageHeader) == "1"
+	var result pluginapi.SchedulerPickResponse
+	if !cfg.CostPriorityRouting && !image {
+		return result
+	}
+	_, model := a.registry.SplitModelID(rpc.Model)
+	model = strings.TrimSpace(model)
+	// 与宿主已发布模型的查找顺序一致，优先匹配完整模型名，
+	// 找不到再去掉客户端请求的推理档位后缀。
+	var baseModel string
+	if start := strings.LastIndex(model, "("); start > 0 && strings.HasSuffix(model, ")") {
+		baseModel = strings.TrimSpace(model[:start])
+	}
+	channels := make(map[string]routeChannel)
+	eligible := make(map[string]float64)
+	lowest := math.Inf(1)
+	other := 0
+	imageExcluded := false
+	for _, candidate := range rpc.Candidates {
+		if candidate.Provider != providerKey {
+			other++
+			continue
+		}
+		vendor, ok := a.registry.ByID(candidate.Attributes[core.VendorKey])
+		if !ok {
+			// 缺失渠道归属时无法确认图片能力。纯文本仍保留宿主候选。
+			if image {
+				result.ExcludeCandidates = append(result.ExcludeCandidates, candidate.ID)
+				imageExcluded = true
+			} else {
+				eligible[candidate.ID] = unknownRouteCost
+				lowest = min(lowest, unknownRouteCost)
+			}
+			continue
+		}
+		channel, ok := channels[vendor.ID()]
+		if !ok {
+			official := a.resolveOutboundModel(vendor.ID(), model)
+			credits, supportsImages, found := a.models.RoutingMetadata(vendor.ID(), official)
+			if !found && official == model && baseModel != "" {
+				official = a.resolveOutboundModel(vendor.ID(), baseModel)
+				credits, supportsImages, _ = a.models.RoutingMetadata(vendor.ID(), official)
+			}
+			channel = routeChannel{
+				cost: routingCost(credits), supportsImages: supportsImages,
+				disabled: !core.RealmEnabled(cfg.EnabledRealms, vendor.Region()) || a.isModelDisabled(vendor.ID(), official),
+			}
+			channels[vendor.ID()] = channel
+		}
+		if channel.disabled || (image && !channel.supportsImages) {
+			result.ExcludeCandidates = append(result.ExcludeCandidates, candidate.ID)
+			imageExcluded = imageExcluded || !channel.disabled
+			continue
+		}
+		eligible[candidate.ID] = channel.cost
+		lowest = min(lowest, channel.cost)
+	}
+	if len(eligible) == 0 && other == 0 && imageExcluded {
+		return pluginapi.SchedulerPickResponse{
+			Handled: true, Reject: true, RejectCode: imageUnavailableCode,
+			RejectReason: imageUnavailableMessage, RejectHTTPStatus: http.StatusBadRequest,
+		}
+	}
+	if cfg.CostPriorityRouting {
+		// 按宿主的输入顺序返回排除项，便于诊断与测试。
+		for _, candidate := range rpc.Candidates {
+			if cost, ok := eligible[candidate.ID]; ok && cost > lowest {
+				result.ExcludeCandidates = append(result.ExcludeCandidates, candidate.ID)
+			}
+		}
+	}
+	return result
+}
+
+// routingCost 使用正数倍率本身排序。免费用 -2，未知用 -1，
+// 让明确免费的渠道先用，未知渠道在所有已知付费倍率之前尝试。
+func routingCost(credits string) float64 {
+	value := strings.TrimSpace(strings.ToLower(credits))
+	value = strings.TrimSpace(strings.TrimRight(strings.TrimPrefix(value, "x"), "x×"))
+	if value == "免费" || value == "free" {
+		return freeRouteCost
+	}
+	rate, err := strconv.ParseFloat(value, 64)
+	switch {
+	case err != nil || rate < 0 || math.IsNaN(rate) || math.IsInf(rate, 0):
+		return unknownRouteCost
+	case rate == 0:
+		return freeRouteCost
+	default:
+		return rate
+	}
+}
+
+// scheduler.pick 没有请求体字段。前置拦截器用一个内部请求头传递图片判定，
+// 先清除同名来路头，避免客户端注入标记。选中凭证后由后置拦截器移除。
+func (a *App) handleRoutingBeforeAuth(request []byte) ([]byte, error) {
+	var rpc struct {
+		Body    []byte
+		Headers http.Header
+	}
+	if errDecode := decodeRequest(request, &rpc); errDecode != nil {
+		return nil, core.NewPluginError("invalid_request", "invalid routing request", http.StatusBadRequest)
+	}
+	var response pluginapi.RequestInterceptResponse
+	if rpc.Headers.Values(routingImageHeader) != nil {
+		response.ClearHeaders = []string{routingImageHeader}
+	}
+	if a.Config().ImageAwareRouting && hasImageInput(rpc.Body) {
+		response.Headers = http.Header{routingImageHeader: {"1"}}
+	}
+	return core.OKEnvelope(response)
+}
+
+func (a *App) handleRoutingAfterAuth(request []byte) ([]byte, error) {
+	var rpc struct{ Headers http.Header }
+	if errDecode := decodeRequest(request, &rpc); errDecode != nil {
+		return nil, core.NewPluginError("invalid_request", "invalid routing request", http.StatusBadRequest)
+	}
+	var response pluginapi.RequestInterceptResponse
+	if rpc.Headers.Values(routingImageHeader) != nil {
+		response.ClearHeaders = []string{routingImageHeader}
+	}
+	return core.OKEnvelope(response)
+}
+
+// hasImageInput 只读协议的消息、输入项和内容块，不扫描提示词或工具定义。
+// image_url、image、input_image 分别覆盖 Chat Completions、Anthropic 和 Responses。
+func hasImageInput(body []byte) bool {
+	var payload struct {
+		Messages imageList[imageMessage]
+		Input    imageList[imageMessage]
+		Contents imageList[imageMessage]
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return false
+	}
+	return bool(payload.Messages || payload.Input || payload.Contents)
+}
+
+// imageList 接受协议定义的对象或数组。纯文本内容可直接略过，
+// 图片数据字段由解码器跳过，无需把整段 URL 或 base64 拷贝进结构。
+type imageList[T interface{ isImage() bool }] bool
+
+func (images *imageList[T]) UnmarshalJSON(raw []byte) error {
+	var items []T
+	var errDecode error
+	switch raw[0] {
+	case '[':
+		errDecode = json.Unmarshal(raw, &items)
+	case '{':
+		items = make([]T, 1)
+		errDecode = json.Unmarshal(raw, &items[0])
+	}
+	if errDecode != nil {
+		return errDecode
+	}
+	for _, item := range items {
+		if item.isImage() {
+			*images = true
+			break
+		}
+	}
+	return nil
+}
+
+type imageMessage struct {
+	imagePart
+	Content imageList[imageBlock]
+	Output  imageList[imageBlock]
+	Parts   imageList[imagePart]
+}
+
+func (m imageMessage) isImage() bool {
+	return m.imagePart.isImage() || bool(m.Content) || bool(m.Output) || bool(m.Parts)
+}
+
+type imageBlock struct {
+	imagePart
+	// Anthropic 的 tool_result 可以携带图片内容块。
+	Content imageList[imagePart]
+}
+
+func (b imageBlock) isImage() bool {
+	return b.imagePart.isImage() || bool(b.Content)
+}
+
+type imagePart struct {
+	Type string
+	// Gemini parts 用 MIME 类型区分图片与其它媒体。
+	InlineData      imageMedia
+	FileData        imageMedia
+	InlineDataSnake imageMedia `json:"inline_data"`
+	FileDataSnake   imageMedia `json:"file_data"`
+}
+
+func (p imagePart) isImage() bool {
+	switch p.Type {
+	case "image_url", "image", "input_image":
+		return true
+	}
+	return p.InlineData.isImage() || p.FileData.isImage() || p.InlineDataSnake.isImage() || p.FileDataSnake.isImage()
+}
+
+type imageMedia struct {
+	MimeType      string
+	MimeTypeSnake string `json:"mime_type"`
+}
+
+func (m imageMedia) isImage() bool {
+	return strings.HasPrefix(m.MimeType, "image/") || strings.HasPrefix(m.MimeTypeSnake, "image/")
+}

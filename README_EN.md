@@ -159,6 +159,8 @@ The following common settings can be configured under `plugins.configs.freetier`
 | `auto_raccoon_daily_grant` | bool | `true` | Raccoon "daily points" task switch: calls the web `setting_info` endpoint once daily to trigger the server to grant that day's daily points (idempotent; already granted points are not repeated; runs at 08:00 by default) |
 | `codearts_credit_enabled` | bool | `false` | Explicitly enable CodeArts credit inference (consumes account credits); default welfare channel, no automatic switching on failure. Refresh model catalog after changing |
 | `disabled_models` | string / list | empty | Disabled model list (`vendor:model` or bare name, merged with console checkboxes) |
+| `cost_priority_routing` | bool | `true` | In a shared model pool, prefer known free channels, then unknown rates, then known positive rates in ascending order. CLIProxyAPI balances channels within a tier and controls retries. |
+| `image_aware_routing` | bool | `true` | For image requests, require declared image support on freetier channels. A freetier pool with no available image channel returns HTTP 400 (`image_input_unsupported`). |
 | `extra_models` | string | empty | Additional model names to register (comma-separated) |
 | `state_dir` | string | `~/.freetier-plugin` | State and cache directory (explicit configuration wins; when unset, falls back in order to env `FREETIER2API_PLUGIN_HOME`, `~/.cli-proxy-api/freetier` (if `~/.cli-proxy-api` exists), and `~/.freetier-plugin`; if the user home directory is unavailable, falls back to `.freetier-plugin` under the system temp directory) |
 | `log_level` | string | `info` | Log level: `debug` / `info` / `error` |

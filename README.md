@@ -129,7 +129,11 @@ curl http://localhost:8317/v1/messages \
 
 ### 3. 模型别名与跨供应商路由
 
-在控制台「模型」表格中点击 **「模型 ID」** 列的名称或 `✎` 图标即可设置对外模型别名。将不同供应商的模型设为同一别名（例如把多家供应商的旗舰模型统一设为 `coding-max`），宿主会自动合并并在多个供应商间负载均衡与故障转移。
+在控制台「模型」表格中点击 **「模型 ID」** 列的名称或 `✎` 图标即可设置对外模型别名。将不同供应商的模型设为同一别名（例如 `ds-v4.1-flash`），宿主会将这些模型合并到同一个池。
+
+- **成本优先**默认启用。同一池的可用渠道按「已知免费 → 倍率未知 → 已知正倍率从低到高」尝试。比如 `ds-v4.1-flash` 依次尝试 WorkBuddy 国际版（0.00×）、WorkBuddy 国内版（0.11×）、Trae 国内版（0.12×）。同档继续使用宿主的负载均衡策略，冷却和重试上限由宿主控制。
+- **图片过滤**默认启用。图片请求只使用明确支持图片的本插件渠道。Trae 国内版的该模型会被过滤。若本插件池里没有可用的图片渠道，返回 HTTP 400（`image_input_unsupported`）。添加到池里的其它宿主 provider 继续沿用各自的能力规则。
+- 可在宿主 `config.yaml` 的 `plugins.configs.freetier` 分别关闭两条规则。插件的 debug 日志记录每次实际尝试的渠道和倍率。
 
 ### 4. 账号别名
 
@@ -159,6 +163,8 @@ curl http://localhost:8317/v1/messages \
 | `auto_raccoon_daily_grant` | bool | `true` | 小浣熊「每日积分」任务开关：每日调用网页端 `setting_info` 触发服务器发放当日每日积分（幂等，已发不重复；默认 08:00 执行） |
 | `codearts_credit_enabled` | bool | `false` | 明确开启 CodeArts 积分推理（消耗账号积分）；默认福利通道，失败不自动切换。修改后刷新模型目录 |
 | `disabled_models` | string / list | 空 | 禁用模型列表（支持 `vendor:model` 或裸名，与控制台勾选合并） |
+| `cost_priority_routing` | bool | `true` | 同名池优先使用免费及低倍率渠道 |
+| `image_aware_routing` | bool | `true` | 图片请求仅使用明确支持图片的渠道 |
 | `extra_models` | string | 空 | 额外补充注册的模型名（逗号分隔） |
 | `state_dir` | string | `~/.freetier-plugin` | 状态与缓存目录（显式配置优先；未配置时依次回退至环境变量 `FREETIER2API_PLUGIN_HOME`、`~/.cli-proxy-api/freetier`（若存在 `~/.cli-proxy-api`）、`~/.freetier-plugin`，用户主目录不可用时回退至系统临时目录下的 `.freetier-plugin`） |
 | `log_level` | string | `info` | 日志级别：`debug` / `info` / `error` |

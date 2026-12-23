@@ -21,6 +21,10 @@ type PluginConfig struct {
 	ExtraModels []string
 	// DisabledModels 是配置声明的禁用模型（原始写法，展开由模型层完成）。
 	DisabledModels []string
+	// CostPriorityRouting 优先调度同名池中的低倍率渠道。
+	CostPriorityRouting bool
+	// ImageAwareRouting 只把图片请求交给确认支持图片的渠道。
+	ImageAwareRouting bool
 	// StateDir 是插件状态目录（机器盐、模型缓存、任务记录、日志）。
 	StateDir string
 	// LogLevel 控制插件日志：debug / info / error。
@@ -78,9 +82,11 @@ var listValuedConfigKeys = map[string]bool{
 // Default 返回内置默认配置（不含供应商默认值）。
 func DefaultPluginConfig() PluginConfig {
 	return PluginConfig{
-		EnabledRealms: SplitList(DefaultRealmList),
-		StateDir:      DefaultStateDir(),
-		LogLevel:      DefaultLogLevel,
+		EnabledRealms:       SplitList(DefaultRealmList),
+		StateDir:            DefaultStateDir(),
+		LogLevel:            DefaultLogLevel,
+		CostPriorityRouting: true,
+		ImageAwareRouting:   true,
 		// 宿主日志镜像默认开启：面板日志页只读宿主 main.log，
 		// 不开这个开关插件日志在面板里完全不可见。
 		LogToHost:     true,
@@ -153,6 +159,10 @@ func applyConfigLine(cfg *PluginConfig, key, value string) error {
 		cfg.ExtraModels = SplitList(stripInlineList(value))
 	case "disabled_models":
 		cfg.DisabledModels = SplitList(stripInlineList(value))
+	case "cost_priority_routing":
+		cfg.CostPriorityRouting = ParseBool(value, cfg.CostPriorityRouting)
+	case "image_aware_routing":
+		cfg.ImageAwareRouting = ParseBool(value, cfg.ImageAwareRouting)
 	case "state_dir":
 		if trimmed := strings.TrimSpace(value); trimmed != "" {
 			cfg.StateDir = trimmed
