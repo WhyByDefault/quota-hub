@@ -511,8 +511,9 @@
       document.getElementById("setNotifySmtpPort").value = notifySettings.smtp_port || "";
       document.getElementById("setNotifySmtpTls").value = notifySettings.smtp_tls || "starttls";
       document.getElementById("setNotifySmtpUsername").value = notifySettings.smtp_username || "";
-      // 密码从不回显：留空表示保持已保存的原值。
+      // 密码从不回显：留空表示保持已保存的原值；显式清除由独立勾选框控制。
       document.getElementById("setNotifySmtpPassword").value = "";
+      document.getElementById("setNotifySmtpPasswordClear").checked = false;
       document.getElementById("setNotifySmtpPassword").placeholder = notifySettings.smtp_password_configured
         ? t("已保存（留空保持不变）") : t("留空表示不设置密码");
       document.getElementById("setNotifySmtpFrom").value = notifySettings.smtp_from || "";

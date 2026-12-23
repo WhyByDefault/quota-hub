@@ -3,12 +3,15 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"freetier2api-plugin/internal/logger"
 )
 
 func TestWebhookSenderSendsTypedPayload(t *testing.T) {
@@ -97,6 +100,32 @@ func TestWebhookSenderErrorsAndNoSecretLeak(t *testing.T) {
 			t.Fatalf("ok=false 应报错，实际 %v", err)
 		}
 	})
+
+	t.Run("wecom errcode", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"errcode":93000,"errmsg":"invalid webhook url"}`))
+		}))
+		defer server.Close()
+		cfg := Config{WebhookURL: server.URL + "/cgi-bin/webhook/send?key=SECRET", WebhookType: TypeWeCom}.Normalize()
+		err := NewWebhookSender(cfg).Send(context.Background(), Message{Title: "t"})
+		if err == nil || !strings.Contains(err.Error(), "93000") {
+			t.Fatalf("企业微信 errcode!=0 应报错，实际 %v", err)
+		}
+		if strings.Contains(err.Error(), "SECRET") {
+			t.Fatalf("错误信息泄露 key: %v", err)
+		}
+	})
+
+	t.Run("wecom ok", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+		}))
+		defer server.Close()
+		cfg := Config{WebhookURL: server.URL + "/cgi-bin/webhook/send?key=SECRET", WebhookType: TypeWeCom}.Normalize()
+		if err := NewWebhookSender(cfg).Send(context.Background(), Message{Title: "t"}); err != nil {
+			t.Fatalf("errcode=0 应视为成功: %v", err)
+		}
+	})
 }
 
 func TestDispatcherNoChannelsNoRequest(t *testing.T) {
@@ -158,5 +187,37 @@ func TestDispatcherRetriesAndDegrades(t *testing.T) {
 	dispatcher = &Dispatcher{webhook: failing, attempts: 1, retryDelay: 0}
 	if err := dispatcher.Send(context.Background(), Message{Title: "t"}); err == nil {
 		t.Fatal("全部通道失败应返回错误")
+	}
+}
+
+type leakingChannel struct{}
+
+func (leakingChannel) Send(context.Context, Message) error {
+	return fmt.Errorf("send failed for https://example.com/hook/SECRET-TOKEN password SECRET-PASSWORD")
+}
+
+func TestDispatcherScrubsLogsAndErrors(t *testing.T) {
+	logger.SetLevel("debug")
+	before, newest := logger.Snapshot(0, 1)
+	dispatcher := &Dispatcher{
+		webhook:  leakingChannel{},
+		attempts: 1,
+		secrets:  []string{"https://example.com/hook/SECRET-TOKEN", "SECRET-PASSWORD"},
+	}
+	err := dispatcher.Send(context.Background(), Message{Title: "t"})
+	if err == nil {
+		t.Fatal("全部通道失败应返回错误")
+	}
+	if strings.Contains(err.Error(), "SECRET-TOKEN") || strings.Contains(err.Error(), "SECRET-PASSWORD") {
+		t.Fatalf("返回错误泄露敏感原文: %v", err)
+	}
+	entries, _ := logger.Snapshot(newest, 200)
+	if len(entries) == 0 {
+		t.Fatalf("未捕获到失败日志（before=%d）", len(before))
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Message, "SECRET-TOKEN") || strings.Contains(entry.Message, "SECRET-PASSWORD") {
+			t.Fatalf("Dispatcher 日志泄露敏感原文: %s", entry.Message)
+		}
 	}
 }

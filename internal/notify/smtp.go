@@ -59,6 +59,9 @@ func (s *SMTPSender) Send(ctx context.Context, msg Message) error {
 	if s == nil || !s.cfg.SMTPConfigured() {
 		return fmt.Errorf("smtp is not configured")
 	}
+	if s.cfg.SMTPTLS == TLSNone && strings.TrimSpace(s.cfg.SMTPUsername) != "" {
+		return fmt.Errorf("refusing to send SMTP password over unencrypted connection (notify_smtp_tls: none with username); use starttls or ssl")
+	}
 	recipients, errRecipients := ParseRecipients(s.cfg.SMTPTo)
 	if errRecipients != nil {
 		return fmt.Errorf("smtp recipients: %w", errRecipients)

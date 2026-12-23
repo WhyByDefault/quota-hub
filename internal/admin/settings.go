@@ -33,21 +33,22 @@ type settingsUpdateRequest struct {
 }
 
 type notifySettingsRequest struct {
-	WebhookURL      string `json:"webhook_url"`
-	WebhookType     string `json:"webhook_type"`
-	TelegramChatID  string `json:"telegram_chat_id"`
-	SMTPHost        string `json:"smtp_host"`
-	SMTPPort        int    `json:"smtp_port"`
-	SMTPUsername    string `json:"smtp_username"`
-	SMTPPassword    string `json:"smtp_password"`
-	SMTPFrom        string `json:"smtp_from"`
-	SMTPTo          string `json:"smtp_to"`
-	SMTPTLS         string `json:"smtp_tls"`
-	DailyReport     bool   `json:"daily_report"`
-	Alerts          bool   `json:"alerts"`
-	IncludeHistory  bool   `json:"include_history"`
-	DedupMinutes    int    `json:"dedup_minutes"`
-	TokenExpiryDays int    `json:"token_expiry_days"`
+	WebhookURL        string `json:"webhook_url"`
+	WebhookType       string `json:"webhook_type"`
+	TelegramChatID    string `json:"telegram_chat_id"`
+	SMTPHost          string `json:"smtp_host"`
+	SMTPPort          int    `json:"smtp_port"`
+	SMTPUsername      string `json:"smtp_username"`
+	SMTPPassword      string `json:"smtp_password"`
+	SMTPPasswordClear bool   `json:"smtp_password_clear"`
+	SMTPFrom          string `json:"smtp_from"`
+	SMTPTo            string `json:"smtp_to"`
+	SMTPTLS           string `json:"smtp_tls"`
+	DailyReport       bool   `json:"daily_report"`
+	Alerts            bool   `json:"alerts"`
+	IncludeHistory    bool   `json:"include_history"`
+	DedupMinutes      int    `json:"dedup_minutes"`
+	TokenExpiryDays   int    `json:"token_expiry_days"`
 }
 
 func (s *Service) handleSettingsRequest(req pluginapi.ManagementRequest) pluginapi.ManagementResponse {
@@ -204,7 +205,14 @@ func (s *Service) validateNotifySettings(input notifySettingsRequest) (*state.No
 	if next.WebhookURL != "" && next.WebhookURL == notify.MaskURL(previous.WebhookURL) {
 		next.WebhookURL = previous.WebhookURL
 	}
-	if next.SMTPPassword != "" && next.SMTPPassword == notify.MaskPassword(previous.SMTPPassword) {
+	// SMTP 密码留空表示「保持不变」，避免页面每次保存都把已存密码清空；
+	// 需要真正清空时必须显式传 smtp_password_clear。
+	switch {
+	case input.SMTPPasswordClear:
+		next.SMTPPassword = ""
+	case next.SMTPPassword == "":
+		next.SMTPPassword = previous.SMTPPassword
+	case next.SMTPPassword == notify.MaskPassword(previous.SMTPPassword):
 		next.SMTPPassword = previous.SMTPPassword
 	}
 	probe := notify.Config{

@@ -151,8 +151,8 @@ The console's **Run tasks** action executes check-in, growth tasks, activity per
 The plugin can push a daily check-in report after each automated check-in run and send alerts for abnormal states via **Webhook** (Feishu / WeCom / Telegram or generic JSON) or **SMTP email**. Settings live under `plugins.configs.freetier` in `config.yaml` or in the console "Runtime settings" panel (console values override YAML; Webhook URLs and SMTP passwords are only echoed as masked values and are scrubbed from logs and errors).
 
 - **Daily report**: success / already / failed / incomplete account counts, failure reasons, per-account credits and remaining quota (best-effort lookup, omitted on failure), optionally with today's check-in history summary.
-- **Alerts**: check-in failures, "no check-in activity" responses, tokens about to expire (`notify_token_expiry_days`), and 429 cooldowns. The same anomaly is reported once per `notify_dedup_minutes` window (default 60 minutes) to avoid retry spam.
-- **Failure isolation**: notifications are sent in the background; failures are logged and retried automatically. When both Webhook and SMTP are configured, delivery through either channel succeeds; total failure never affects check-in or task flows.
+- **Alerts**: check-in failures, "no check-in activity" responses, tokens about to expire (`notify_token_expiry_days`), and 429 cooldown. The same anomaly is reported once per `notify_dedup_minutes` window (default 60 minutes) to avoid retry spam; token expiry alerts are capped at once per account per day.
+- **Failure isolation**: notifications are sent in the background; failures are logged and retried automatically. When both Webhook and SMTP are configured, delivery through either channel succeeds; total failure never affects check-in or task flows and rolls back the dedupe mark so the alert can be resent within its window (and the daily report can be resent the same day). Leaving the SMTP password blank in the console keeps the saved password; tick "Clear saved password" to remove it.
 - **No outbound requests when unconfigured**: leaving channel URLs/hosts empty makes no external requests and keeps the previous behavior.
 
 ## Configuration
@@ -182,7 +182,7 @@ The following common settings can be configured under `plugins.configs.freetier`
 | `notify_telegram_chat_id` | string | empty | Telegram target chat_id (required when `notify_webhook_type` is `telegram` or auto-detected as Telegram) |
 | `notify_smtp_host` | string | empty | SMTP server host; empty disables email |
 | `notify_smtp_port` | int | `587` | SMTP port |
-| `notify_smtp_tls` | string | `starttls` | SMTP encryption: `starttls` / `ssl` / `none` |
+| `notify_smtp_tls` | string | `starttls` | SMTP encryption: `starttls` / `ssl` / `none` (`none` only allows anonymous relays without auth; a username is rejected to avoid sending the password in plaintext) |
 | `notify_smtp_username` | string | empty | SMTP username |
 | `notify_smtp_password` | string | empty | SMTP password / app password (masked on display, scrubbed from logs) |
 | `notify_smtp_from` | string | empty | Sender address (falls back to `notify_smtp_username`) |

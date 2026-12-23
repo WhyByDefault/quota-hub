@@ -120,9 +120,9 @@ func (s *fakeSMTP) snapshot() (commands []string, rcpts []string, body string) {
 func TestSMTPSenderSendsPlainMessage(t *testing.T) {
 	server := startFakeSMTP(t, false)
 	host, port, _ := net.SplitHostPort(server.listener.Addr().String())
+	// 无加密连接不带用户名（带用户名会被拒绝，见下一个用例）。
 	cfg := Config{
 		SMTPHost: host, SMTPPort: mustAtoi(t, port), SMTPTLS: TLSNone,
-		SMTPUsername: "bot@example.com", SMTPPassword: "app-password",
 		SMTPFrom: "bot@example.com", SMTPTo: "a@example.com,b@example.com",
 	}.Normalize()
 	sender := NewSMTPSender(cfg)
@@ -138,8 +138,8 @@ func TestSMTPSenderSendsPlainMessage(t *testing.T) {
 		t.Fatalf("rcpts = %#v", rcpts)
 	}
 	joined := strings.Join(commands, "\n")
-	if !strings.Contains(joined, "AUTH PLAIN") {
-		t.Fatalf("应执行 SMTP AUTH: %s", joined)
+	if strings.Contains(joined, "AUTH") {
+		t.Fatalf("未配置用户名不应执行 SMTP AUTH: %s", joined)
 	}
 	// 解出 base64 正文验证内容。
 	parts := strings.SplitN(body, "\r\n\r\n", 2)
@@ -172,10 +172,34 @@ func TestSMTPSenderRequiresStartTLS(t *testing.T) {
 	}
 }
 
+func TestSMTPSenderRejectsPlaintextPassword(t *testing.T) {
+	server := startFakeSMTP(t, false)
+	host, port, _ := net.SplitHostPort(server.listener.Addr().String())
+	cfg := Config{
+		SMTPHost: host, SMTPPort: mustAtoi(t, port), SMTPTLS: TLSNone,
+		SMTPUsername: "bot@example.com", SMTPPassword: "app-password",
+		SMTPFrom: "bot@example.com", SMTPTo: "a@example.com",
+	}.Normalize()
+	err := NewSMTPSender(cfg).Send(context.Background(), Message{Title: "t"})
+	if err == nil {
+		t.Fatal("tls:none 且带用户名时应拒绝明文发送密码")
+	}
+	if !strings.Contains(err.Error(), "plaintext") && !strings.Contains(err.Error(), "unencrypted") {
+		t.Fatalf("错误应明确说明明文密码风险: %v", err)
+	}
+	if strings.Contains(err.Error(), "app-password") {
+		t.Fatalf("错误信息泄露密码: %v", err)
+	}
+	commands, _, _ := server.snapshot()
+	if len(commands) != 0 {
+		t.Fatalf("拒绝时不应发起 SMTP 会话: %v", commands)
+	}
+}
+
 func TestSMTPSenderErrorsDoNotLeakPassword(t *testing.T) {
 	cfg := Config{
 		// 连不上的端口：给出确定失败。
-		SMTPHost: "127.0.0.1", SMTPPort: 1, SMTPTLS: TLSNone,
+		SMTPHost: "127.0.0.1", SMTPPort: 1, SMTPTLS: TLSStartTLS,
 		SMTPUsername: "u", SMTPPassword: "SUPER-SECRET-PASSWORD",
 		SMTPFrom: "bot@example.com", SMTPTo: "a@example.com",
 	}.Normalize()

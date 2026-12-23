@@ -90,7 +90,9 @@ func webhookBusinessError(kind string, body []byte) error {
 	var envelope struct {
 		Code        *int   `json:"code"`
 		StatusCode  *int   `json:"status_code"`
+		ErrCode     *int   `json:"errcode"`
 		Msg         string `json:"msg"`
+		ErrMsg      string `json:"errmsg"`
 		Description string `json:"description"`
 		OK          *bool  `json:"ok"`
 	}
@@ -107,6 +109,11 @@ func webhookBusinessError(kind string, body []byte) error {
 			return fmt.Errorf("feishu status_code=%d msg=%s", *envelope.StatusCode, envelope.Msg)
 		}
 	case TypeWeCom:
+		// 企业微信成功响应：{"errcode":0,"errmsg":"ok"}；旧版/兼容网关也可能
+		// 返回 code 字段，两种都识别。
+		if envelope.ErrCode != nil && *envelope.ErrCode != 0 {
+			return fmt.Errorf("wecom errcode=%d errmsg=%s", *envelope.ErrCode, envelope.ErrMsg)
+		}
 		if envelope.Code != nil && *envelope.Code != 0 {
 			return fmt.Errorf("wecom code=%d msg=%s", *envelope.Code, envelope.Msg)
 		}

@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"net/mail"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -228,6 +227,11 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("notify_smtp_tls %q is not supported (want starttls, ssl or none)", cfg.SMTPTLS)
 	}
+	// 无加密连接上带用户名认证等同于明文发送密码：校验阶段直接拒绝，
+	// 避免用户在不知情的情况下把授权码暴露给网络中间人。
+	if cfg.SMTPTLS == TLSNone && cfg.SMTPUsername != "" {
+		return fmt.Errorf("notify_smtp_tls: none with notify_smtp_username sends the password in plaintext; use starttls or ssl")
+	}
 	if c.DedupMinutes < 0 || c.DedupMinutes > 10080 {
 		return fmt.Errorf("notify_dedup_minutes %d is out of range (0-10080)", c.DedupMinutes)
 	}
@@ -262,6 +266,3 @@ func ParseRecipients(raw string) ([]string, error) {
 
 // urlparse 是 url.Parse 的小包装，方便单测替换/集中处理。
 func urlparse(raw string) (*url.URL, error) { return url.Parse(raw) }
-
-// FormatPort 返回端口字符串。
-func FormatPort(port int) string { return strconv.Itoa(port) }

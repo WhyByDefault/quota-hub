@@ -3,7 +3,6 @@ package notify
 import (
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 // Kind 是消息类型。
@@ -20,10 +19,11 @@ const (
 type Message struct {
 	Kind  Kind
 	Title string
-	// Body 是纯文本正文（多行用 \n 分隔）。发送器负责按通道格式转义/包装
-	// （例如 Telegram 走纯文本 HTML 转义、飞书用 content.text）。
+	// Body 是纯文本正文（多行用 \n 分隔），原样作为各通道的正文：飞书/企业微信用
+	// content.text / text.content，Telegram 直接放 text（纯文本、不解析 HTML），
+	// 通用 JSON 同时提供 text 与 content。
 	Body string
-	// Text 是覆盖正文的完整纯文本（非空时优先，便于告警按模板拼一行）。
+	// Text 非空时覆盖 Title+Body 作为完整纯文本（告警会先在任务层按模板拼好并脱敏）。
 	Text string
 	// Timestamp 是消息生成时刻（展示用）。
 	Timestamp time.Time
@@ -58,12 +58,6 @@ func (m Message) Subject() string {
 	}
 	return Truncate(text, 80)
 }
-
-// ByteLen 返回正文字节数（测试/日志用）。
-func (m Message) ByteLen() int { return len(m.TextContent()) }
-
-// RuneLen 返回正文字符数。
-func (m Message) RuneLen() int { return utf8.RuneCountInString(m.TextContent()) }
 
 // webhookPayload 针对不同 Webhook 形态构造请求 JSON。
 func webhookPayload(kind string, msg Message) map[string]any {

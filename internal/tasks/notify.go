@@ -70,14 +70,11 @@ func (s *Service) effectiveNotifyConfig() notify.Config {
 // NotifyConfig 返回生效的通知配置（供管理端读取/合并时保持同一份逻辑）。
 func (s *Service) NotifyConfig() notify.Config { return s.effectiveNotifyConfig() }
 
-// notifyAllowed 判断去重键在窗口内是否仍允许发送。
+// notifyAllowedAt 判断去重键的最近发送时刻在窗口内是否仍阻止发送。
 //
 // window <= 0 表示「同一键只发一次」（靠键本身带日期/状态区分）。
-func (s *Service) notifyAllowed(cfg notify.Config, key string, window time.Duration) bool {
-	if !cfg.Configured() {
-		return false
-	}
-	raw := strings.TrimSpace(s.deps.State().NotifySent[key])
+func notifyAllowedAt(raw string, now time.Time, window time.Duration) bool {
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return true
 	}
@@ -88,14 +85,17 @@ func (s *Service) notifyAllowed(cfg notify.Config, key string, window time.Durat
 	if window <= 0 {
 		return false
 	}
-	return !s.deps.Now().Before(last.Add(window))
+	return !now.Before(last.Add(window))
 }
 
-// markNotifySent 记录某去重键的发送时刻，并顺手清理过期的旧记录。
-func (s *Service) markNotifySent(key string) {
+// claimNotify 原子占用去重键：在状态锁内检查窗口并写入发送时刻，
+// 并发调用只有一个能成功，返回写入的时间戳（空串表示未占用）。
+// 发送失败时由调用方 releaseNotify 回滚，让同一窗口内仍可重发。
+func (s *Service) claimNotify(key string, window time.Duration) string {
 	now := s.deps.Now()
 	stamp := now.Format(time.RFC3339)
 	cutoff := now.Add(-14 * 24 * time.Hour)
+	claimed := ""
 	s.deps.MutateState(func(current *state.State) {
 		if current.NotifySent == nil {
 			current.NotifySent = map[string]string{}
@@ -106,15 +106,35 @@ func (s *Service) markNotifySent(key string) {
 				delete(current.NotifySent, existing)
 			}
 		}
+		if !notifyAllowedAt(current.NotifySent[key], now, window) {
+			return
+		}
 		current.NotifySent[key] = stamp
+		claimed = stamp
+	})
+	return claimed
+}
+
+// releaseNotify 删除去重键，供发送失败后回滚占用。
+//
+// 只删除本次占用写入的时刻：若失败期间别的调用已成功占用同一键（例如
+// 再次触发并已写入更新的时间戳），不能误删它。
+func (s *Service) releaseNotify(key string, stamp string) {
+	s.deps.MutateState(func(current *state.State) {
+		if current.NotifySent[key] == stamp {
+			delete(current.NotifySent, key)
+		}
 	})
 }
 
 // dispatchNotify 异步投递一条通知。失败由 Dispatcher 记录日志并重试/降级，
-// 调用方不等待也不失败。
-func (s *Service) dispatchNotify(cfg notify.Config, msg notify.Message) {
+// 调用方不等待也不失败；onFailure 在全部通道最终失败后回调（用于回滚去重标记）。
+func (s *Service) dispatchNotify(cfg notify.Config, msg notify.Message, onFailure func()) {
 	dispatcher := notify.NewDispatcher(cfg)
 	if dispatcher == nil {
+		if onFailure != nil {
+			onFailure()
+		}
 		return
 	}
 	if msg.Timestamp.IsZero() {
@@ -126,6 +146,9 @@ func (s *Service) dispatchNotify(cfg notify.Config, msg notify.Message) {
 		defer cancel()
 		if errSend := dispatcher.Send(jobCtx, msg); errSend != nil {
 			logger.Error("通知：发送失败：%s", notify.Truncate(notify.Scrub(errSend.Error(), secrets...), 300))
+			if onFailure != nil {
+				onFailure()
+			}
 		}
 	})
 }
@@ -136,10 +159,16 @@ func (s *Service) sendAlert(key, title, body string) {
 	if !cfg.Configured() || !cfg.Alerts {
 		return
 	}
-	if !s.notifyAllowed(cfg, key, cfg.DedupWindow()) {
+	s.sendAlertWindowed(cfg, key, title, body, cfg.DedupWindow())
+}
+
+// sendAlertWindowed 是带显式去重窗口的告警投递。
+// window <= 0 表示同一键只提醒一次（例如 Token 过期告警按天换键）。
+func (s *Service) sendAlertWindowed(cfg notify.Config, key, title, body string, window time.Duration) {
+	stamp := s.claimNotify(key, window)
+	if stamp == "" {
 		return
 	}
-	s.markNotifySent(key)
 	secrets := cfg.Secrets()
 	text := notify.Scrub(strings.TrimSpace(title+"\n"+body), secrets...)
 	s.dispatchNotify(cfg, notify.Message{
@@ -148,7 +177,7 @@ func (s *Service) sendAlert(key, title, body string) {
 		Body:      strings.TrimSpace(body),
 		Text:      notify.Truncate(text, 3900),
 		Timestamp: s.deps.Now(),
-	})
+	}, func() { s.releaseNotify(key, stamp) })
 }
 
 // alertCheckinFailure 在签到失败时告警（同一账号在去重窗口内只报一次）。
@@ -231,7 +260,9 @@ func (s *Service) checkTokenExpiry(account *accountContext) {
 	}
 	uid := account.credential.FileIDValue()
 	label := account.label()
-	key := fmt.Sprintf("token_expiry:%s:%s", account.vendor.ID(), uid)
+	// 预警窗口内每天最多提醒一次：键里带当天日期且窗口为 0
+	// （否则用户把 dedup_minutes 调小后同一天仍会在窗口过后重复提醒）。
+	key := fmt.Sprintf("token_expiry:%s:%s:%s", account.vendor.ID(), uid, s.todayString())
 	title := fmt.Sprintf("[quota-hub 告警] Token 即将过期 - %s", label)
 	stateText := "即将过期"
 	if !expiry.After(now) {
@@ -240,7 +271,7 @@ func (s *Service) checkTokenExpiry(account *accountContext) {
 	body := fmt.Sprintf("时间：%s\n供应商：%s\n账号：%s\n过期时间：%s（%s）",
 		now.Format("2006-01-02 15:04:05"), account.vendor.ID(), label,
 		expiry.Format("2006-01-02 15:04:05"), stateText)
-	s.sendAlert(key, title, body)
+	s.sendAlertWindowed(cfg, key, title, body, 0)
 }
 
 // checkinOutcome 是一次批量签到里单个账号的结果摘要。
@@ -266,12 +297,16 @@ func (s *Service) sendDailyReport(ctx context.Context, outcomes []checkinOutcome
 	}
 	today := s.todayString()
 	key := "daily_report:" + today
-	if !s.notifyAllowed(cfg, key, 0) {
+	dispatcher := notify.NewDispatcher(cfg)
+	if dispatcher == nil {
 		return
 	}
-	// 日报内容需要在后台查询各账号剩余额度（可能较慢），先记去重标记，
-	// 避免多个排程点重复推送同一份日报。
-	s.markNotifySent(key)
+	// 日报内容需要在后台查询各账号剩余额度（可能较慢），先原子占用去重键，
+	// 避免多个排程点并发重复推送同一份日报；发送全部失败时回滚，当天仍可重发。
+	stamp := s.claimNotify(key, 0)
+	if stamp == "" {
+		return
+	}
 
 	success, already, failed, notRecorded := 0, 0, 0, 0
 	for _, item := range outcomes {
@@ -293,10 +328,6 @@ func (s *Service) sendDailyReport(ctx context.Context, outcomes []checkinOutcome
 		history = snapshot.CheckinHistory
 	}
 
-	dispatcher := notify.NewDispatcher(cfg)
-	if dispatcher == nil {
-		return
-	}
 	secrets := cfg.Secrets()
 	s.trackJob(func(jobCtx context.Context) {
 		runCtx, cancel := context.WithTimeout(jobCtx, notificationTimeout)
@@ -348,6 +379,7 @@ func (s *Service) sendDailyReport(ctx context.Context, outcomes []checkinOutcome
 		}
 		if errSend := dispatcher.Send(runCtx, msg); errSend != nil {
 			logger.Error("通知：日报发送失败：%s", notify.Truncate(notify.Scrub(errSend.Error(), secrets...), 300))
+			s.releaseNotify(key, stamp)
 		}
 	})
 }

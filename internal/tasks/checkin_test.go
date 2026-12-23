@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 
 // fakeDeps 是只实现落库所需能力的最小 Deps。
 type fakeDeps struct {
+	mu       sync.Mutex
 	pool     *auth.Pool
 	registry *core.Registry
 	now      time.Time
@@ -37,10 +39,23 @@ type fakeDeps struct {
 func (f *fakeDeps) Registry() *core.Registry { return f.registry }
 func (f *fakeDeps) Pool() *auth.Pool         { return f.pool }
 func (f *fakeDeps) Config() Config           { return f.cfg }
-func (f *fakeDeps) State() state.State       { return f.state }
-func (f *fakeDeps) Now() time.Time           { return f.now }
+func (f *fakeDeps) State() state.State {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	copied := f.state
+	if f.state.NotifySent != nil {
+		copied.NotifySent = make(map[string]string, len(f.state.NotifySent))
+		for key, value := range f.state.NotifySent {
+			copied.NotifySent[key] = value
+		}
+	}
+	return copied
+}
+func (f *fakeDeps) Now() time.Time { return f.now }
 
 func (f *fakeDeps) MutateState(mutate func(*state.State)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.mutations++
 	mutate(&f.state)
 }

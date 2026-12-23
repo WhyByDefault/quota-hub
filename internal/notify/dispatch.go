@@ -23,6 +23,8 @@ type Dispatcher struct {
 	smtp       Channel
 	attempts   int
 	retryDelay time.Duration
+	// secrets 是配置里的敏感原文，用于给底层错误信息兜底脱敏后再写日志。
+	secrets []string
 }
 
 // NewDispatcher 按配置构造分发器；未配置任何通道时返回 nil。
@@ -31,7 +33,7 @@ func NewDispatcher(cfg Config) *Dispatcher {
 	if !normalized.Configured() {
 		return nil
 	}
-	dispatcher := &Dispatcher{attempts: 2, retryDelay: 150 * time.Millisecond}
+	dispatcher := &Dispatcher{attempts: 2, retryDelay: 150 * time.Millisecond, secrets: normalized.Secrets()}
 	if sender := NewWebhookSender(normalized); sender != nil {
 		dispatcher.webhook = sender
 	}
@@ -81,8 +83,8 @@ func (d *Dispatcher) Send(ctx context.Context, msg Message) error {
 	delivered := 0
 	for _, item := range channels {
 		if errSend := d.sendWithRetry(ctx, item.channel, msg); errSend != nil {
-			logger.Error("通知：%s 发送失败：%s", item.name, Truncate(errSend.Error(), 300))
-			failures = append(failures, item.name+": "+errSend.Error())
+			logger.Error("通知：%s 发送失败：%s", item.name, Truncate(Scrub(errSend.Error(), d.secrets...), 300))
+			failures = append(failures, item.name+": "+Scrub(errSend.Error(), d.secrets...))
 			continue
 		}
 		delivered++

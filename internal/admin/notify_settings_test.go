@@ -146,7 +146,76 @@ notify_token_expiry_days: 7
 	if _, errBad := DecodePluginConfig([]byte("notify_smtp_port: abc"), DefaultPluginConfig()); errBad == nil {
 		t.Fatal("非法端口应报错")
 	}
+	// TLS none 且带用户名会明文发密码：校验阶段直接拒绝。
 	if _, errBad := DecodePluginConfig([]byte("notify_webhook_url: not-a-url"), DefaultPluginConfig()); errBad == nil {
 		t.Fatal("非法 Webhook URL 应报错")
+	}
+}
+
+func TestSettingsSMTPPasswordKeepAndClear(t *testing.T) {
+	service := newService(t)
+	base := func(password string, clear bool) map[string]any {
+		return map[string]any{
+			"notify": map[string]any{
+				"webhook_url":         "https://open.feishu.cn/open-apis/bot/v2/hook/TOKEN",
+				"webhook_type":        "feishu",
+				"smtp_host":           "smtp.example.com",
+				"smtp_port":           465,
+				"smtp_username":       "bot@example.com",
+				"smtp_password":       password,
+				"smtp_password_clear": clear,
+				"smtp_from":           "bot@example.com",
+				"smtp_to":             "a@example.com",
+				"smtp_tls":            "ssl",
+				"daily_report":        true,
+				"alerts":              true,
+			},
+		}
+	}
+	post := func(body map[string]any) {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		response := service.handleSettingsRequest(pluginapi.ManagementRequest{Method: http.MethodPost, Body: raw})
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", response.StatusCode, response.Body)
+		}
+	}
+
+	post(base("ORIGINAL-PASSWORD", false))
+	if got := service.deps.State().Notify.SMTPPassword; got != "ORIGINAL-PASSWORD" {
+		t.Fatalf("初始密码未保存: %q", got)
+	}
+
+	// 页面不回显密码，保存时提交空串：必须保持原密码。
+	post(base("", false))
+	if got := service.deps.State().Notify.SMTPPassword; got != "ORIGINAL-PASSWORD" {
+		t.Fatalf("空密码提交应保持原密码，实际 %q", got)
+	}
+
+	// 显式清除生效。
+	post(base("", true))
+	if got := service.deps.State().Notify.SMTPPassword; got != "" {
+		t.Fatalf("显式清除后密码应为空，实际 %q", got)
+	}
+
+	// Webhook URL 空串语义仍是清空停用，不受密码逻辑影响。
+	cleared := base("", false)
+	cleared["notify"].(map[string]any)["webhook_url"] = ""
+	post(cleared)
+	if got := service.deps.State().Notify.WebhookURL; got != "" {
+		t.Fatalf("Webhook URL 空串应清空停用，实际 %q", got)
+	}
+}
+
+func TestPageHasSMTPPasswordClearOption(t *testing.T) {
+	page := Page("/plugins/freetier")
+	for _, literal := range []string{
+		`id="setNotifySmtpPasswordClear"`,
+		"清除已保存密码",
+		"smtp_password_clear",
+	} {
+		if !strings.Contains(page, literal) {
+			t.Fatalf("控制台缺少显式清除密码入口 %q", literal)
+		}
 	}
 }

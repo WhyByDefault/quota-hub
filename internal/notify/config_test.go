@@ -50,6 +50,7 @@ func TestConfigValidate(t *testing.T) {
 		{SMTPHost: "smtp.example.com", SMTPTo: "a@b.com"}, // 缺发件人
 		{SMTPHost: "smtp.example.com", SMTPTo: "a@b.com", SMTPFrom: "a@b.com", SMTPTLS: "tls"},
 		{SMTPHost: "smtp.example.com", SMTPTo: "a@b.com", SMTPFrom: "a@b.com", SMTPPort: 70000},
+		{SMTPHost: "smtp.example.com", SMTPTo: "a@b.com", SMTPFrom: "a@b.com", SMTPUsername: "bot@example.com", SMTPPassword: "pw", SMTPTLS: TLSNone},
 		{DedupMinutes: -1},
 		{TokenExpiryDays: -1},
 	}
