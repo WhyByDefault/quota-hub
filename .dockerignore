@@ -1,0 +1,14 @@
+.git
+.gitignore
+freetier/
+dist/
+config.yaml
+*.so
+*.dylib
+*.dll
+*.log
+.env
+.env.*
+tmp/
+coverage.out
+.DS_Store

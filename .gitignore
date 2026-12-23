@@ -21,6 +21,9 @@ logs/
 .env
 .env.*
 cpa-management-key
+/config.yaml
+# Docker Compose 运行时挂载目录（freetier/auths、freetier/freetier）
+/freetier/
 
 # 编辑器与系统文件
 .DS_Store
