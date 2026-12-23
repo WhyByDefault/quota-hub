@@ -218,16 +218,16 @@ func (m imageMessage) isImage() bool {
 }
 
 type responsesImageItem struct {
-	imageMessage
-	Output json.RawMessage
+	imagePart
+	Content json.RawMessage
+	Output  json.RawMessage
 }
 
 func (item responsesImageItem) isImage() bool {
-	if item.imageMessage.isImage() {
-		return true
-	}
+	// 先按类型选择字段。CPA 只读工具结果的 output，同级 content 可能是任意业务数据。
 	if item.Type != "function_call_output" && item.Type != "custom_tool_call_output" {
-		return false
+		var blocks imageList[imageBlock]
+		return item.imagePart.isImage() || (len(item.Content) > 0 && json.Unmarshal(item.Content, &blocks) == nil && bool(blocks))
 	}
 	if len(item.Output) == 0 {
 		return false
@@ -287,10 +287,7 @@ func structuredToolHasImage(output json.RawMessage) bool {
 					return false
 				}
 			}
-			var id, data string
-			_ = json.Unmarshal(part["file_id"], &id)
-			_ = json.Unmarshal(part["file_data"], &data)
-			if id == "" && data == "" {
+			if !hasToolFileValue(part["file_id"]) && !hasToolFileValue(part["file_data"]) {
 				return false
 			}
 			hasFile = true
@@ -300,6 +297,12 @@ func structuredToolHasImage(output json.RawMessage) bool {
 	}
 	// 文件混传时 CPA 单独提取媒体，其余格式错误的文本块按普通文本回退。
 	return hasImage && (hasFile || !invalidText)
+}
+
+// CPA 按 ojson.Result.String() 是否为空判断文件字段。数字 0 也有效，
+// 只有缺失、null 和空字符串会得到空值，文件数据无需解码。
+func hasToolFileValue(raw json.RawMessage) bool {
+	return len(raw) > 0 && string(raw) != "null" && string(raw) != `""`
 }
 
 // CPA 只展开全部由合法文本、图片块组成且至少包含一张图片的字符串化数组。

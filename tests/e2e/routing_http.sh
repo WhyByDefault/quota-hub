@@ -46,6 +46,7 @@ for path, key, payload in [
     ("messages", "type", {"max_tokens":8,"messages":[{"role":"user","content":[image]}]}),
     ("responses", "code", {"input":[{"type":"function_call_output","call_id":"call_test","output":json.dumps([tool_image])}]}),
     ("responses", "code", {"input":[{"type":"function_call_output","call_id":"call_test","output":[{"type":42},tool_image]}]}),
+    ("responses", "code", {"input":[{"type":"function_call_output","call_id":"call_test","output":[{"type":"input_file","file_id":42},tool_image]}]}),
 ]:
     payload["model"] = "traecn-deepseek-v4.1-flash"
     client = http.client.HTTPConnection("127.0.0.1",18317, timeout=10)

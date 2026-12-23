@@ -383,6 +383,7 @@ func TestHasImageInput(t *testing.T) {
 		testImageBody,
 		`{"input":[{"type":"message","content":[{"type":"input_image","file_id":"file-test"}]}]}`,
 		`{"input":[{"type":"function_call_output","output":[{"type":"input_image","image_url":"https://example.test/image.png"}]}]}`,
+		`{"input":[{"type":"function_call_output","content":[{"type":42}],"output":{"type":"input_image","image_url":"https://example.test/image.png"}}]}`,
 		`{"messages":[{"content":[{"type":"tool_result","content":"text"},{"type":"image","source":{"type":"base64","data":"AA=="}}]}]}`,
 		`{"messages":[{"content":[{"type":"tool_result","content":[{"type":"image"}]}]}]}`,
 		`{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","data":"AA=="}}]}]}`,
@@ -461,6 +462,10 @@ func TestRoutingStructuredToolOutput(t *testing.T) {
 		{"业务对象", `{"content":[` + image + `]}`, false},
 		{"业务数组", `[{"type":"record","content":[` + image + `]}]`, false},
 		{"数字类型", record, false},
+		{"数字文件标识", `[{"type":"input_file","file_id":42},` + image + `]`, true},
+		{"嵌套零值文件标识", `[` + image + `,{"type":"file","file":{"file_id":0}}]`, true},
+		{"数字文件数据", `[{"type":"input_file","file_data":123},` + image + `]`, true},
+		{"空文件字段", `[{"type":"input_file","file_id":null,"file_data":""},` + image + `]`, false},
 		{"数字记录在前", `[` + record + `,` + image + `]`, true},
 		{"数字记录在后", `[` + image + `,` + record + `]`, true},
 		{"混合标量", `[null,17,"text",` + image + `]`, true},
@@ -493,5 +498,21 @@ func TestRoutingStructuredToolOutput(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRoutingToolOutputIgnoresSiblingContent(t *testing.T) {
+	a, candidates := routingTestApp(t)
+	for _, kind := range []string{"function_call_output", "custom_tool_call_output"} {
+		t.Run(kind, func(t *testing.T) {
+			body := []byte(`{"input":[{"type":"` + kind + `","call_id":"call_test","output":"plain text","content":[{"type":"input_image","image_url":"https://example.test/photo.png"}]}]}`)
+			before := routingRPC[pluginapi.RequestInterceptResponse](t, a, pluginabi.MethodRequestInterceptBefore,
+				pluginapi.RequestInterceptRequest{Body: body})
+			got := routingRPC[pluginapi.SchedulerPickResponse](t, a, pluginabi.MethodSchedulerPick,
+				pluginapi.SchedulerPickRequest{Model: "ds-v4.1-flash", Candidates: candidates[:1], Options: pluginapi.SchedulerOptions{Headers: before.Headers}})
+			if before.Headers.Get(routingImageHeader) != "" || got.Handled || got.Reject || len(got.ExcludeCandidates) != 0 {
+				t.Fatalf("纯文本工具输出不应受同级 content 影响：%#v", got)
+			}
+		})
 	}
 }

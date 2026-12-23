@@ -47,12 +47,14 @@ v8.1.4 起 `Capabilities` 多了一个 `ExecutorAuthProviders []string`（宿主
 `plugin.reconfigure` 里送的 `schema_version` 降级，跨版本分发同一份 `.so` 才不会
 在老宿主上直接加载失败。
 
-新增能力（v7 omit_body、v8 裸 body 补丁、v9 多供应商模型、v10 多 auth 标识、
-v11 scheduler 取消通知、v12 compaction、v13 请求体省略）目前
-**一项都没声明**：本插件是单 provider + executor 架构，请求体改写发生在各供应商的
-executor 里（别名→官方模型名按供应商各自规则），宿主侧的 body 补丁钩子拿不到这份
-规则，声明了也用不上。要声明前先确认 `internal/app/schema_negotiation_test.go`
-里的能力/方法一致性用例仍然通过。
+启用图片路由（`image_aware_routing`）时，插件声明 `request_interceptor_omit_body_after`。
+选凭证前的拦截器需要读取请求体来识别图片，选凭证后只需清除内部标记头。
+Schema v7 及以上宿主会在后置拦截时省略请求体，旧版宿主会忽略该声明。
+
+插件未声明 v8 裸 body 补丁、v9 多供应商模型、v10 多 auth 标识、
+v11 scheduler 取消通知、v12 compaction 和 v13 响应拦截与流式响应头初始化时的请求体省略。
+插件在执行请求前按供应商还原模型别名。新增声明前请核对
+`internal/app/schema_negotiation_test.go` 中的能力与方法一致性用例。
 
 ## 宿主请求缓冲区契约（`cliproxy_plugin_api.call` 的 `request`）
 
