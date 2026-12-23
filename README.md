@@ -1,4 +1,4 @@
-# FreeTier 2API Plugin
+# quota-hub
 
 [![Go Version](https://img.shields.io/badge/Go-1.26.10-00ADD8?style=flat&logo=go)](https://go.dev/)
 [![CLIProxyAPI](https://img.shields.io/badge/CLIProxyAPI-Plugin-2496ED?style=flat)](https://github.com/router-for-me/CLIProxyAPI)
@@ -8,25 +8,19 @@
 
 中文 | [English](README_EN.md)
 
-如果这个项目帮到了你，欢迎点个 Star 支持一下。
-
-> **本仓库说明**：上游 `jiandanc/CLIProxyAPI-freetier2api-plugin` 已随作者账号一并从 GitHub 消失（账号与仓库均为 404）。本仓库自 **v0.1.29** 起由 `cxy2730` 接手维护，插件 ID 仍为 `freetier`，已有安装可直接覆盖升级。仓库已从 fork 网络脱离，是独立仓库；完整提交历史保留，`v0.1.44` 及更早的 tag 只存在于归档仓库 `cxy2730/CLIProxyAPI-freetier2api-plugin-legacy`，本仓库从 `v0.1.45` 起继续发版。
-
-## 兼容性说明（x86-64）
-
-实测定位（详见 PR #2）：**v0.1.60–v0.1.65** 的 linux/amd64 构建在无 AVX 的旧 x86-64 CPU（如 Intel J4125，Goldmont Plus）上 dlopen 即 `SIGILL`——gdb 断点定位在 runtime/cgo 的 `x_cgo_sigaction`，gcc 把 152 字节 struct sigaction 清零向量化成了 `vmovdqu %ymm0`（AVX 指令）。根因：`ubuntu-latest` 于 2026-10-19 起迁移到 Ubuntu 26.04（v0.1.59 构建于 11-12 仍正常，v0.1.60 构建于 11-16 开始 SIGILL），新 runner 的 gcc 给 runtime/cgo 的 C 代码默认开了 AVX；而 `CC`/`CGO_CFLAGS` 均无法覆盖 runtime/cgo 的编译参数（Go 固定行为），只能钉 runner（本 PR：linux 钉 `ubuntu-24.04`）或容器化构建。宿主 CPU 无 AVX 时暂请停留在 v0.1.59 或使用自建构建（同源码 + golang:bookworm 容器构建已验证可正常加载 v0.1.65）。
+> **当前标识符说明**：本项目已更名为 `quota-hub`，但当前代码中的插件 ID / Provider Key 仍为 `freetier`，状态目录环境变量仍为 `FREETIER2API_PLUGIN_HOME`，控制台路径与配置键均以 `freetier` 为准。
 
 ## 功能特性
 
 - 复用宿主 Anthropic `/v1/messages`、OpenAI `/v1/chat/completions` 与 OpenAI `/v1/responses` 接口，无需额外部署独立网关
-- CPA 插件 ABI/API 契约同步至 v8.1.27（Schema 13）；注册时按宿主版本协商，保留旧 schema 的降级路径
-- 支持 9 个供应商体系、15 个国内外免费额度供应商实例（AutoClaw 国内/国际与小浣熊已接入），凭证严格按供应商隔离，账号数量不设上限
-- 所有渠道的模型清单均从上游动态获取，不展示本地编造的模型；上游不可用时明确报错，手动刷新直连上游，自定义模型别名与跨供应商同名模型自动负载均衡/故障转移
+- CPA 插件 ABI/API 契约对齐 v8.1.27（Schema 13）；注册时按宿主版本协商，保留旧 schema 的降级路径
+- 支持 9 个供应商体系、15 个国内外免费额度供应商实例（含 AutoClaw 国内/国际与小浣熊），凭证严格按供应商隔离，账号数量不设上限
+- 各渠道模型清单默认从上游动态发现，不展示本地编造的模型（`extra_models` 可额外注册用户指定的模型名）；模型缓存持久化在 `state.json` 中供回读与兜底（但 CodeArts 开启 `codearts_credit_enabled` 积分通道时，按凭证注册模型探测失败不回退旧缓存），手动刷新直连上游；支持自定义模型别名与跨供应商同名模型自动负载均衡/故障转移
 - 控制台计费信息仅显示渠道模型目录提供的真实倍率/档位；零倍率标为免费，未提供的标为未知。模型目录自动复用 3 分钟，手动刷新直连上游，不用额度接口推算价格
-- 内嵌单页 Web 控制台：OAuth 设备授权 / 本地回调粘贴 / API Key 添加账号、账号别名、批量启停删除、额度可视化、签到、模型启停与设置（任务中心与运行日志页已移除，日志统一走宿主官方页）
-- 控制台账号视图按渠道分页（全部 / 各供应商，带账号数），行高压到约 34px，11 个账号一屏看完不用滚动；按钮按语义分组，窄屏排成两列网格，不会被压到比文字还窄
-- 请求体原样透传：不注入、不替换、不追加任何提示词，也不改写 `system` / `tools` / 采样参数
-- 支持每日自动签到、每日自动任务与 Token 自动续期保活（签到记录只保留当天，跨天自动清空）
+- 内嵌单页 Web 控制台：支持 OAuth 设备/网页授权、短信验证码登录、本地回调粘贴、手动填写凭证（原生凭证 JSON / API Key）、账号别名、批量启停删除、额度可视化、签到、模型启停与设置（日志统一走宿主官方页）
+- 控制台账号视图按渠道分页（全部 / 各供应商，带账号数），行高紧凑，窄屏操作按钮按语义分组
+- 请求体以透传为主，不额外注入无关业务提示词；按上游协议兼容与统计需要做必要的参数与消息归一化（例如 WorkBuddy 的流式、仅在 `stream_options` 整个缺失时补齐 `include_usage`、角色/工具调用、`thinking`/`reasoning_effort`/`reasoning_summary`/`reasoning_content` 等思考参数归一与客户端身份句归一，CodeArts 的模型名大小写归一与 `max_tokens` / `max_completion_tokens` 上限裁剪）
+- 支持每日自动签到、每日自动任务与 Token 自动续期保活（签到历史仅保留当天记录，在服务启动时与同账号写入新记录时裁剪跨天条目；常驻进程跨天且无新签到期间，管理接口读取时仍可能显示旧记录）
 - 一键任务遇上游 429 立即收尾：剩余任务记成「已跳过」而不是逐条失败，并给该账号记 10 分钟冷却，冷却期内重跑直接跳过
 - 不在宿主面板注册 OAuth 登录项：插件不出现在 CLIProxyAPI「OAuth 登录」列表里，加账号与登录一律走插件控制台
 - 纯 Go 标准库实现，零第三方运行时依赖
@@ -37,11 +31,11 @@
 | --- | --- | --- | --- | --- |
 | `workbuddycn` | WorkBuddy 国内版 | `cn` | OAuth 设备授权 | `workbuddycn-*.json` |
 | `workbuddyglobal` | WorkBuddy 国际版 | `global` | OAuth 设备授权 | `workbuddyglobal-*.json` |
-| `autoclawcn` | AutoClaw 国内版 | `cn` | API Key | `autoclawcn-*.json` |
-| `autoclawglobal` | AutoClaw 国际版 | `global` | API Key | `autoclawglobal-*.json` |
+| `autoclawcn` | AutoClaw 国内版 | `cn` | 手机号 + 短信验证码（兼容手动填写凭证） | `autoclawcn-*.json` |
+| `autoclawglobal` | AutoClaw 国际版 | `global` | OAuth 网页登录（Zai / Google + 人机验证，回调粘贴；兼容手动填写凭证） | `autoclawglobal-*.json` |
 | `qodercn` | Qoder 国内版 | `cn` | OAuth 设备授权 | `qodercn-*.json` |
 | `qoderglobal` | Qoder 国际版 | `global` | OAuth 设备授权 | `qoderglobal-*.json` |
-| `raccoon` | 小浣熊 | — | API Key | `raccoon-*.json` |
+| `raccoon` | 小浣熊 | — | 网页授权登录（本机回调 / 粘贴回调链接；兼容手动填写凭证） | `raccoon-*.json` |
 | `cline` | Cline | `global` | WorkOS 设备授权 | `cline-*.json` |
 | `zcodecn` | ZCode 国内版 | `cn` | OAuth CLI 授权（智谱开放平台 bigmodel） | `zcodecn-*.json` |
 | `zcodeglobal` | ZCode 国际版 | `global` | OAuth CLI 授权（z.ai） | `zcodeglobal-*.json` |
@@ -53,16 +47,18 @@
 
 ## 快速开始
 
-### 方式一：通过 CPA 插件商店安装
+### 方式一：源码编译（当前推荐）
 
-本插件曾收录于 CLIProxyAPI 官方插件源，但插件源里的条目目前仍指向已失效的原仓库地址，一键安装会失败，待插件源更新后恢复：
+CPA v8.1.27 的插件宿主使用 Go 1.26 系列（官方镜像 `eceasy/cli-proxy-api:v8.1.27` 实际以 Go 1.26.12 构建）；插件固定使用同系列的 Debian glibc 镜像 `golang:1.26.10` 构建，与宿主通过 C ABI 通信，补丁号差异不影响加载。可使用仓库内置的 Docker 构建脚本 `./scripts/build.sh`（依赖 Docker，内部经 `./scripts/godocker.sh` 使用 `golang:1.26.10` Debian glibc 镜像测试并构建，禁止使用 Alpine musl），或在本机具备 Go 1.26.10 与 C 编译器（启用 `CGO_ENABLED=1`）时直接执行 `go build -buildmode=c-shared`。Dockerfile 与 CI 对齐使用 `-trimpath` 与可选 `-X main.pluginVersion`，`scripts/build.sh` 目前只传 `-s -w`：
 
-1. 打开 CLIProxyAPI 管理面板 → **插件商店**。
-2. 搜索 **FreeTier 2API** 并点击一键安装（条目恢复前请用方式二）。
+```bash
+git clone https://github.com/WhyByDefault/quota-hub.git
+cd quota-hub
+# 下方示例脚本依赖 Docker（经 ./scripts/godocker.sh 调用 golang:1.26.10 容器）
+./scripts/build.sh
+```
 
-### 方式二：手动安装 Release 动态库
-
-从 [Releases](https://github.com/cxy2730/CLIProxyAPI-freetier2api-plugin/releases) 下载对应平台的归档包，解压后将动态库（`freetier.so` / `freetier.dll`）放入 CPA 插件目录，并在 `config.yaml` 中启用：
+Docker 构建脚本 `./scripts/build.sh` 的编译产物输出至 `dist/freetier.<so|dylib|dll>`（本机直接执行 `go build -buildmode=c-shared` 时请通过 `-o` 指定 `freetier.<so|dylib|dll>` 输出路径），将其放入 CPA 插件目录并在 `config.yaml` 中启用：
 
 ```yaml
 plugins:
@@ -74,17 +70,27 @@ plugins:
       enabled_realms: "cn,global"
 ```
 
-### 方式三：源码编译
+### 方式二：预编译 Release 动态库（发布后可用）
 
-CPA v8.1.27 的插件宿主使用 Go 1.26.10；Go 动态插件需用匹配的 Go 工具链构建。需 Go 1.26.10 与 C 编译器（启用 `CGO_ENABLED=1`），或使用仓库内置的 Docker 构建脚本（`golang:1.26.10` Debian glibc 镜像）：
+当前 `WhyByDefault/quota-hub` 尚未发布预编译 Release 归档，请优先使用上方的源码编译方式；待 [Releases](https://github.com/WhyByDefault/quota-hub/releases) 发布对应平台归档包后，可直接解压其中的动态库（`freetier.so` / `freetier.dll`）放入 CPA 插件目录并按上述 `config.yaml` 启用。
+
+> **x86-64 兼容性说明**：Linux 发行构建固定使用 `ubuntu-24.04`（或 Debian `golang:1.26.10` 容器）编译，避免较新发行版 gcc 为 `runtime/cgo` 生成 AVX 指令，导致在无 AVX 的旧 x86-64 CPU（如 Intel J4125）上 `dlopen` 报 `SIGILL`。
+
+### 方式三：Docker Compose（本地一键启动）
+
+仓库根目录提供 `Dockerfile`、`docker-compose.yml` 与脱敏的 `config.example.yaml`，无需预先安装 Go 工具链（需要 Docker 与 Compose）：
 
 ```bash
-git clone https://github.com/cxy2730/CLIProxyAPI-freetier2api-plugin.git
-cd CLIProxyAPI-freetier2api-plugin
-./scripts/build.sh
+cp config.example.yaml config.yaml
+# 修改 config.yaml 中的 management.secret-key 与 access.api-keys 两处占位值
+docker compose up --build -d
 ```
 
-编译产物输出至 `dist/freetier.<so|dylib|dll>`。
+- **构建与运行分离**：`Dockerfile` 用与宿主同在 Go 1.26 系列的 Debian glibc 镜像 `golang:1.26.10` 编译 `freetier.so`（只 COPY 编译必需的 `go.mod`、`main.go`、`cgo.go`、`cpasdk/`、`internal/`，不发送整个仓库上下文），由一次性服务 `freetier-plugin` 写入共享卷后挂载给 `cli-proxy-api`；运行时镜像固定为上游官方 `eceasy/cli-proxy-api:v8.1.27`（ABI 对齐 Schema 13），本仓库不合并 CPA 源码。需要注入发行版本号时可在构建前设置环境变量 `FREETIER_PLUGIN_VERSION`（对应 `-X main.pluginVersion`）；注意一次性构建服务每次重跑都会覆盖共享卷中的产物，已运行的 CPA 实例更新 `VERSION` 后需重启/重建 CPA 容器才能生效（如 `docker compose up -d --force-recreate cli-proxy-api`，或先 `down` 再 `up`）。
+- **仅本机可访问**：端口映射固定为 `127.0.0.1:8317:8317`。Docker bridge 转发后请求来源不是 `127.0.0.1`，因此模板设置 `management.allow-remote: true` 让插件控制台能调用管理接口；管理接口仍强制校验 `secret-key`，**启动前务必替换占位密钥**。注意 Docker Engine 28.0.0 之前的版本，同网段其他主机仍可能访问发布到 localhost 的端口，建议使用 Docker Engine 28.0.0+ 或自行限制访问范围。如需局域网访问请自行评估后调整映射与鉴权，不建议直接暴露公网。
+- **挂载与持久化**：`./config.yaml` 以单文件可写方式挂载（CPA 启动时会原地回写生成的 `server-id` 与 `management.secret-key` 的 bcrypt 哈希，务必先由模板复制为真实文件）；`./freetier/auths` 挂到 `/data/auths`（凭证目录与 `main.log`），`./freetier/freetier` 挂到 `/data/freetier`（插件 `state_dir`）。这些运行时文件与 `freetier/` 目录均已加入 `.gitignore`。
+- **本地验收**：`curl http://127.0.0.1:8317/healthz`、`curl -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8317/v0/resource/plugins/freetier/console`、`curl -H "Authorization: Bearer <access.api-keys>" http://127.0.0.1:8317/v1/models`；插件加载日志见 `docker compose logs -f cli-proxy-api` 与 `freetier/auths/logs/main.log`。模板默认关闭 `auto_checkin` / `auto_tasks` / `auto_raccoon_daily_grant`，且不包含任何真实账号，插件不会发起自动签到/自动任务、也不会访问任何供应商接口（CPA 宿主默认仍可能同步管理面板资源）；需要时再在控制台或 `config.yaml` 中开启。
+- **停止与清理**：`docker compose down` 停止并移除本项目容器（`./config.yaml` 与 `./freetier/` 下的运行数据保留，按需自行删除）；`docker compose down -v` 会额外删除插件产物共享卷。`docker compose up --build -d` 重新构建并启动即可。
 
 ## 使用方法
 
@@ -96,8 +102,8 @@ cd CLIProxyAPI-freetier2api-plugin
 http://<CPA地址>:8317/v0/resource/plugins/freetier/console
 ```
 
-- 点击 **「添加账号 ▾」** 选择对应供应商，按提示在浏览器完成 OAuth 授权或填入 API Key（账号数量不设上限）。
-- 若在远程服务器 / Docker / WSL 部署，使用 Trae 或 CodeArts 登录时浏览器停留在 `127.0.0.1` 回调页，展开登录框下方的 **「回调没到插件？粘贴回调链接」**，将完整回调 URL 粘贴提交即可。
+- 点击 **「添加账号 ▾」** 选择对应供应商，按页面提示完成 OAuth 授权、短信验证码登录或手动填写凭证（原生凭证 JSON / API Key，账号数量不设上限）。
+- 若在远程服务器 / Docker / WSL 部署，使用 Trae、CodeArts、AutoClaw 国际版或小浣熊登录时浏览器停留在 `localhost` / `127.0.0.1` 回调页，展开登录框下方的 **「回调没到插件？粘贴回调链接」**，将完整回调 URL 粘贴提交即可。
 
 ### 2. 调用 API
 
@@ -144,14 +150,14 @@ curl http://localhost:8317/v1/messages \
 | 配置键 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `enabled_realms` | string | `cn,global` | 启用的区域（`cn` / `global`） |
-| `auto_checkin` | bool | `true` | 每日自动签到开关 |
-| `auto_checkin_at` | string | `10:00` | 每日自动签到时间（`HH:MM`，本地时区）。排程粒度为整点，分钟不为 0 时顺延到下一整点，保证不会早于设定时刻执行 |
+| `auto_checkin` | bool | `true` | 每日自动签到开关（控制台开关优先；关闭时跳过定时自动签到，且不将 `auto_checkin_at` 并入签到排程） |
+| `auto_checkin_at` | string | `10:00` | 每日自动签到时间（`HH:MM`，本地时区）。按分钟粒度精确排程并感知夏令时（DST）切换（若目标分钟被夏令时跳变跳过，则顺延至其后首个有效分钟）；仅在开启 `auto_checkin` 时并入生效签到排程取并集执行 |
 | `auto_tasks` | bool | `true` | 每日自动任务开关 |
 | `auto_raccoon_daily_grant` | bool | `true` | 小浣熊「每日积分」任务开关：每日调用网页端 `setting_info` 触发服务器发放当日每日积分（幂等，已发不重复；默认 08:00 执行） |
 | `codearts_credit_enabled` | bool | `false` | 明确开启 CodeArts 积分推理（消耗账号积分）；默认福利通道，失败不自动切换。修改后刷新模型目录 |
 | `disabled_models` | string / list | 空 | 禁用模型列表（支持 `vendor:model` 或裸名，与控制台勾选合并） |
 | `extra_models` | string | 空 | 额外补充注册的模型名（逗号分隔） |
-| `state_dir` | string | `~/.freetier-plugin` | 状态与缓存目录（若存在 `~/.cli-proxy-api` 则默认使用其下 `freetier` 子目录） |
+| `state_dir` | string | `~/.freetier-plugin` | 状态与缓存目录（显式配置优先；未配置时依次回退至环境变量 `FREETIER2API_PLUGIN_HOME`、`~/.cli-proxy-api/freetier`（若存在 `~/.cli-proxy-api`）、`~/.freetier-plugin`，用户主目录不可用时回退至系统临时目录下的 `.freetier-plugin`） |
 | `log_level` | string | `info` | 日志级别：`debug` / `info` / `error` |
 | `log_to_file` | bool | `false` | 额外把日志写入 `<state_dir>/logs/`，按天分文件 |
 | `log_to_host` | bool | `true` | 把插件日志镜像进宿主 `main.log`，CLIProxyAPI 面板的日志页可直接查看 |
@@ -166,36 +172,40 @@ package main / cgo        C ABI 入口（main.go / cgo.go）
        ├─ internal/admin    管理接口：HTTP 路由/响应 + 全局配置 + 模型目录 + 控制台页
        ├─ internal/tasks    供应商无关的任务目录、排程、队列与执行引擎
        ├─ internal/auth     账号枚举/去重/批量执行/额度格式化 + 登录会话登记
-       ├─ internal/vendors/<name>   供应商协议与适配层（单包，文件名封闭白名单）
+       ├─ internal/catalog  模型快照落盘辅助包（当前仅由 internal/app/config.go 调用 Configure；实际模型缓存持久化走 state.json）
+       ├─ internal/vendors/<name>   供应商协议与适配层（单包，目录名须以小写字母开头、仅含小写字母/数字，文件名封闭白名单）
        │    ├─ adapter.go           [必备] core.Vendor 实现 + Instances/Configure/Match + ConfigFields
        │    ├─ chat.go              [必备] 协议端点/签名/请求头/载荷加工/传输/Chat/ChatStream/SSE
-       │    ├─ credential.go        [必备] 凭证解析/归属判定/存储写回/设备身份/凭证辅助
-       │    ├─ models.go            [必备] 模型目录/探测 + bundledModels() 兜底
+       │    ├─ credential.go        [必备] 凭证解析/归属判定/存储 JSON 合并/设备身份/凭证辅助（不直接调用宿主写回；续期写回由 internal/tasks + internal/app 编排，登录/导入/启停保存由 internal/admin 负责）
+       │    ├─ models.go            [必备] 模型目录拉取/上游探测与倍率解析（缓存与兜底由 internal/admin + state.json 统一管理）
        │    ├─ errors.go            [必备] 上游错误分类与可重试判定
        │    ├─ login.go             [必备] AuthMode + 登录流程 + 续期（只能有一个）
        │    ├─ tasks.go             [可选] 额度/签到/套餐领取/任务/每日奖励/账号资料
+       │    ├─ clientid.go          [可选] 三方客户端身份签名归一
        │    ├─ trials.go            [可选] 试用模型到期裁剪（首次使用起算，本地落盘）
        │    ├─ *_test.go            [按需] 与源码同目录；实况测试用 *_live_test.go
        │    └─ assets/              [按需] go:embed 的内嵌资源
        └─ internal/core            供应商无关契约（Vendor、能力接口、注册表、凭证、错误分类）
 ```
 
-- 供应商包只允许依赖 `core`（契约）+ `hostbridge`（宿主通信）+ `logger`（日志），多一个都不行。
-- `internal/core` 只依赖标准库；`internal/app` 是最上层，且只有 `internal/app/vendors.go` 可以 import 具体供应商。
+- 供应商包的生产代码只允许内部 import `catalog`（模型快照）+ `core`（契约）+ `hostbridge`（宿主通信）+ `logger`（日志），多一个都不行；标准库与 `cpasdk` 仍可用，`tests/integration` 与 `tests/live` 允许按需直接导入内部包做集成测试。
+- `internal/core` 只依赖 `cpasdk` 与标准库；`internal/app` 是最上层，且只有 `internal/app/vendors.go` 可以 import 具体供应商。
 - 新增内部包必须显式声明分层边界（`layerRules` / `internalPackages`）。
 - 根包（C ABI）的单测与源码同目录（`cgo_test.go`；宿主内存 / 只读页用例在 POSIX 上的 `cgo_hostbuffer_test.go`），不放进 `tests/`。
 
-## 致谢与第三方说明
+## 来源与致谢
 
-本项目的宿主契约、部分供应商协议研究与模型元数据参考或衍生自以下开源项目，特此致谢：
+本项目源自并基于上游 **[cxy2730/CLIProxyAPI-freetier2api-plugin](https://github.com/cxy2730/CLIProxyAPI-freetier2api-plugin)**（MIT）独立演进与维护，保留其开源归属与核心插件架构。当前 quota-hub 仓库采用 MIT 许可证，详见 [LICENSE](LICENSE)。
+
+此外，本项目的宿主契约、部分供应商协议研究与模型元数据参考或衍生自以下开源项目，特此致谢：
 
 - **[router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)**（MIT）：宿主插件 ABI/API 契约（`cpasdk/`）与 HTTP/SSE 桥接设计。
-- **[Sliverkiss/workbuddy2api](https://github.com/Sliverkiss/workbuddy2api)** 与 **[linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel)**（MIT）：WorkBuddy 协议适配、提示词过滤与日常任务体系参考。
+- **`Sliverkiss/workbuddy2api`**（原仓库已不可访问）与 **[linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel)**（MIT）：WorkBuddy 协议适配、提示词过滤与日常任务体系参考。
 - **[aimod-cc/Agent2API](https://github.com/aimod-cc/Agent2API)**：AutoClaw 与小浣熊协议适配（头集合/签名、proxy 通道、授权登录、模型目录、积分与签到口径）参考。
 
 ## 参与贡献
 
-欢迎友好交流。遇到问题时，建议先让 Claude Code、Codex 等工具帮忙排查一下，大部分问题都能自己解决。如果能直接提个 PR 就更好了。
+欢迎提交 Issue 与 PR；开发前请先阅读 [AGENTS.md](AGENTS.md) 中的架构守卫与构建约束。
 
 ## 许可证
 

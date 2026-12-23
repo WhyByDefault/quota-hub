@@ -1,4 +1,4 @@
-# FreeTier 2API Plugin
+# quota-hub
 
 [![Go Version](https://img.shields.io/badge/Go-1.26.10-00ADD8?style=flat&logo=go)](https://go.dev/)
 [![CLIProxyAPI](https://img.shields.io/badge/CLIProxyAPI-Plugin-2496ED?style=flat)](https://github.com/router-for-me/CLIProxyAPI)
@@ -8,23 +8,21 @@ A native dynamic library plugin that connects multiple free-tier AI providers to
 
 [中文](README.md) | English
 
-If this project helps you, a Star would mean a lot.
-
-> **About this repository**: the original repository `jiandanc/CLIProxyAPI-freetier2api-plugin` disappeared from GitHub together with its owner's account (both the account and the repository return 404). This repository continues that line; from **v0.1.29** onward it is maintained by `cxy2730`. The plugin ID stays `freetier`, so existing installations can upgrade in place. History and all tags up to `v0.1.28` are preserved.
+> **Current identifiers**: The project has been renamed to `quota-hub`, but the plugin ID / Provider Key in the current code remains `freetier`, the state directory environment variable remains `FREETIER2API_PLUGIN_HOME`, and console paths and config keys all use `freetier`.
 
 ## Features
 
-- Native integration with CLIProxyAPI's Anthropic `/v1/messages`, OpenAI `/v1/chat/completions`, and OpenAI `/v1/responses` endpoints without running a separate gateway service
-- CPA plugin ABI/API contract synced to v8.1.27 (Schema 13), with registration negotiation for older host schemas
-- Supports 15 free-tier provider instances across 9 vendor families (AutoClaw CN/Global and Raccoon included) with strict per-vendor credential isolation and no account cap
-- Every provider's model catalog is discovered from upstream; the plugin does not invent local models, and reports errors when upstream discovery fails. Manual refresh contacts upstream directly. Custom model aliases and cross-provider load balancing / failover are supported.
-- The console shows only billing rates/tiers reported by each provider's model catalog; a zero rate is Free and missing data is Unknown. Catalogs are reused for three minutes, while manual refresh fetches upstream directly. Quota endpoints are never used to infer prices.
-- Built-in single-page Web console for OAuth device login, localhost callback paste, API Key import, account aliases, batch enable/disable/delete, quota tracking, check-in, model toggling, and settings (the task center and log page were removed; logs live in the host UI)
-- Console account view is paged by provider (All / each vendor, with counts); rows are compact (~34px) so 11 accounts fit on one screen without scrolling. Actions are grouped by purpose, and buttons never shrink below their label on narrow screens
-- Request bodies pass through untouched: no prompt injection, replacement, or appending, and no rewriting of `system` / `tools` / sampling parameters
-- Automated daily check-in, automated daily tasks, and token keepalive refresh (check-in history keeps today only and is cleared on day change)
-- Batch tasks stop at the first upstream 429: remaining tasks are marked skipped instead of failing one by one, and the account gets a 10-minute cooldown honored by later runs
-- No OAuth login entry in the host panel: the plugin is intentionally absent from CLIProxyAPI’s "OAuth login" list, so accounts are added from the plugin console only
+- Reuses the host's Anthropic `/v1/messages`, OpenAI `/v1/chat/completions`, and OpenAI `/v1/responses` endpoints without running a separate gateway service
+- CPA plugin ABI/API contract aligned with v8.1.27 (Schema 13); negotiates by host version at registration and retains the downgrade path for older schemas
+- Supports 9 vendor families and 15 free-tier provider instances (including AutoClaw CN/Global and Raccoon), with strict per-vendor credential isolation and no account cap
+- Every provider's model catalog is discovered dynamically from upstream by default, and no locally fabricated models are shown (`extra_models` can register additional user-specified model names). The model cache is persisted in `state.json` for read-back and fallback (however, when CodeArts enables the `codearts_credit_enabled` credit channel, per-credential model probing failures do not fall back to a stale cache). Manual refresh contacts upstream directly. Custom model aliases and automatic load balancing / failover for same-name models across providers are supported
+- Console billing information shows only the real rates/tiers reported by each provider's model catalog; a zero rate is marked Free and missing data is marked Unknown. Catalogs are reused for 3 minutes, while manual refresh fetches upstream directly; quota endpoints are never used to infer prices
+- Built-in single-page Web console: OAuth device/web authorization, SMS verification code login, localhost callback paste, manual credential entry (native credential JSON / API Key), account aliases, batch enable/disable/delete, quota visualization, check-in, model toggling, and settings (logs live in the host's official log page)
+- Console account view is paged by provider (All / each vendor, with account counts), rows are compact, and action buttons are grouped by purpose on narrow screens
+- Request bodies are mainly passed through without injecting unrelated business prompts; necessary parameter and message normalization is performed for upstream protocol compatibility and statistics (for example WorkBuddy streaming, filling in `include_usage` only when `stream_options` is entirely absent, role/tool-call handling, `thinking`/`reasoning_effort`/`reasoning_summary`/`reasoning_content` thinking-parameter normalization and client identity sentence normalization, and CodeArts model-name case normalization and `max_tokens` / `max_completion_tokens` cap trimming)
+- Automated daily check-in, automated daily tasks, and token keepalive refresh (check-in history keeps today's records only; stale entries from previous days are pruned on service startup and whenever a new record is written for the same account, though while a long-running process crosses midnight without new check-ins the management API may still show old records until then)
+- Batch tasks stop immediately on an upstream 429: remaining tasks are marked skipped instead of failing one by one, and the account gets a 10-minute cooldown that later runs honor by skipping it
+- No OAuth login entry is registered in the host panel: the plugin is absent from CLIProxyAPI's "OAuth login" list, so adding accounts and logging in always go through the plugin console
 - Pure Go standard library implementation with zero third-party runtime dependencies
 
 ## Supported Providers
@@ -33,11 +31,11 @@ If this project helps you, a Star would mean a lot.
 | --- | --- | --- | --- | --- |
 | `workbuddycn` | WorkBuddy CN | `cn` | OAuth Device Flow | `workbuddycn-*.json` |
 | `workbuddyglobal` | WorkBuddy Global | `global` | OAuth Device Flow | `workbuddyglobal-*.json` |
-| `autoclawcn` | AutoClaw CN | `cn` | API Key | `autoclawcn-*.json` |
-| `autoclawglobal` | AutoClaw Global | `global` | API Key | `autoclawglobal-*.json` |
+| `autoclawcn` | AutoClaw CN | `cn` | Phone number + SMS verification code (manual credential entry also supported) | `autoclawcn-*.json` |
+| `autoclawglobal` | AutoClaw Global | `global` | OAuth web login (Zai / Google + CAPTCHA, callback paste; manual credential entry also supported) | `autoclawglobal-*.json` |
 | `qodercn` | Qoder CN | `cn` | OAuth Device Flow | `qodercn-*.json` |
 | `qoderglobal` | Qoder Global | `global` | OAuth Device Flow | `qoderglobal-*.json` |
-| `raccoon` | Raccoon (XiaoHuanXiong) | — | API Key | `raccoon-*.json` |
+| `raccoon` | Raccoon (XiaoHuanXiong) | — | Web authorization login (local callback / paste callback link; manual credential entry also supported) | `raccoon-*.json` |
 | `cline` | Cline | `global` | WorkOS Device Flow | `cline-*.json` |
 | `zcodecn` | ZCode CN | `cn` | OAuth CLI Flow (BigModel) | `zcodecn-*.json` |
 | `zcodeglobal` | ZCode Global | `global` | OAuth CLI Flow (z.ai) | `zcodeglobal-*.json` |
@@ -49,16 +47,18 @@ If this project helps you, a Star would mean a lot.
 
 ## Quick Start
 
-### Option 1: Install via CPA Plugin Store
+### Option 1: Build from Source (Currently Recommended)
 
-This plugin was listed in the official CLIProxyAPI plugin registry, but that entry still points at the now-dead original repository, so one-click install fails until the registry is updated:
+The CPA v8.1.27 plugin host uses the Go 1.26 series (the official `eceasy/cli-proxy-api:v8.1.27` image is actually built with Go 1.26.12); the plugin is always built with the Debian glibc image `golang:1.26.10` from the same series and communicates with the host through the C ABI, so the patch-version difference does not affect loading. Use the bundled Docker build script `./scripts/build.sh` (requires Docker; internally uses `./scripts/godocker.sh` with the `golang:1.26.10` Debian glibc image to test and build; Alpine musl is forbidden), or run `go build -buildmode=c-shared` directly when Go 1.26.10 and a C compiler (`CGO_ENABLED=1`) are available locally. The Dockerfile aligns with CI by using `-trimpath` and optional `-X main.pluginVersion`, while `scripts/build.sh` currently passes only `-s -w`:
 
-1. Open the CLIProxyAPI Admin Panel → **Plugin Store**.
-2. Search for **FreeTier 2API** and click Install (use Option 2 until the entry is fixed).
+```bash
+git clone https://github.com/WhyByDefault/quota-hub.git
+cd quota-hub
+# The example script below requires Docker (uses ./scripts/godocker.sh with the golang:1.26.10 container)
+./scripts/build.sh
+```
 
-### Option 2: Manual Installation from Releases
-
-Download the archive for your platform from [Releases](https://github.com/cxy2730/CLIProxyAPI-freetier2api-plugin/releases), extract the shared library (`freetier.so` / `freetier.dylib` / `freetier.dll`) into your CPA plugins directory, and enable it in `config.yaml`:
+The Docker build script `./scripts/build.sh` writes its output to `dist/freetier.<so|dylib|dll>` (for a native `go build -buildmode=c-shared`, pass `-o freetier.<so|dylib|dll>`). Place it in the CPA plugins directory and enable it in `config.yaml`:
 
 ```yaml
 plugins:
@@ -70,34 +70,44 @@ plugins:
       enabled_realms: "cn,global"
 ```
 
-### Option 3: Build from Source
+### Option 2: Prebuilt Release Dynamic Library (Available After Release)
 
-CPA v8.1.27's plugin host uses Go 1.26.10; Go dynamic plugins must be built with a matching toolchain. Use Go 1.26.10 and a C compiler (`CGO_ENABLED=1`), or the bundled Docker build script (`golang:1.26.10` Debian glibc image):
+`WhyByDefault/quota-hub` does not publish prebuilt release archives yet; prefer the source build above for now. Once [Releases](https://github.com/WhyByDefault/quota-hub/releases) publish platform archives, extract the shared library (`freetier.so` / `freetier.dll`) into the CPA plugins directory and enable it as shown in `config.yaml` above.
+
+> **x86-64 compatibility note**: Linux release builds are pinned to `ubuntu-24.04` (or the Debian `golang:1.26.10` container) to prevent newer distro gcc from generating AVX instructions for `runtime/cgo`, which causes `dlopen` to fail with `SIGILL` on older x86-64 CPUs without AVX (such as the Intel J4125).
+
+### Option 3: Docker Compose (Local One-Command Run)
+
+The repository root ships `Dockerfile`, `docker-compose.yml`, and a sanitized `config.example.yaml`; no local Go toolchain is needed (Docker with Compose is required):
 
 ```bash
-git clone https://github.com/cxy2730/CLIProxyAPI-freetier2api-plugin.git
-cd CLIProxyAPI-freetier2api-plugin
-./scripts/build.sh
+cp config.example.yaml config.yaml
+# Replace the two placeholder values in config.yaml: management.secret-key and access.api-keys
+docker compose up --build -d
 ```
 
-The compiled shared library is written to `dist/freetier.<so|dylib|dll>`.
+- **Build and runtime stay separate**: `Dockerfile` builds `freetier.so` with `golang:1.26.10` from the same Go 1.26 series as the host, using the Debian glibc toolchain (it only COPYs the required build inputs `go.mod`, `main.go`, `cgo.go`, `cpasdk/`, and `internal/`, never the whole repository context); the one-shot `freetier-plugin` service copies the library into a shared volume mounted by `cli-proxy-api`. The runtime image is pinned to the official `eceasy/cli-proxy-api:v8.1.27` (ABI-aligned Schema 13), and no CPA source is merged into this repository. Set the `FREETIER_PLUGIN_VERSION` environment variable before building to inject a release version (`-X main.pluginVersion`). Note that every re-run of the one-shot build service overwrites the artifact in the shared volume, so an already running CPA container must be restarted/recreated after changing `VERSION` (for example `docker compose up -d --force-recreate cli-proxy-api`, or `down` then `up`).
+- **Loopback only**: the port mapping is fixed to `127.0.0.1:8317:8317`. Because Docker bridge forwarding means requests do not originate from `127.0.0.1`, the template sets `management.allow-remote: true` so the plugin console can call the management API; the management API still enforces the `secret-key`, so **replace the placeholder keys before starting**. Note that on Docker Engine versions before 28.0.0, hosts on the same network may still reach ports published to localhost, so prefer Docker Engine 28.0.0+ or restrict access yourself. Evaluate and adjust the mapping and authentication yourself before exposing it on a LAN; exposing it directly to the public internet is not recommended.
+- **Mounts and persistence**: `./config.yaml` is mounted as a writable single file (CPA rewrites the generated `server-id` and the bcrypt hash of `management.secret-key` in place on startup, so copy the template to a real file first); `./freetier/auths` is mounted at `/data/auths` (credential directory and `main.log`) and `./freetier/freetier` at `/data/freetier` (plugin `state_dir`). These runtime files and the `freetier/` directory are all in `.gitignore`.
+- **Local checks**: `curl http://127.0.0.1:8317/healthz`, `curl -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8317/v0/resource/plugins/freetier/console`, and `curl -H "Authorization: Bearer <access.api-keys>" http://127.0.0.1:8317/v1/models`; plugin load logs appear in `docker compose logs -f cli-proxy-api` and `freetier/auths/logs/main.log`. The template disables `auto_checkin` / `auto_tasks` / `auto_raccoon_daily_grant` by default and contains no real accounts, so the plugin runs no automatic check-in/tasks and makes no calls to provider APIs (the CPA host itself may still sync management panel resources by default); enable them in the console or `config.yaml` when needed.
+- **Stop and clean up**: `docker compose down` stops and removes this project's containers (runtime data under `./config.yaml` and `./freetier/` is preserved; delete it yourself if desired); `docker compose down -v` also removes the shared plugin artifact volume. Re-run `docker compose up --build -d` to rebuild and start again.
 
 ## Usage
 
-### 1. Open Console & Add Accounts
+### 1. Sign In to the Console and Add Accounts
 
-Once CLIProxyAPI is running, open the embedded console:
+After starting CLIProxyAPI, open the embedded console page:
 
 ```text
 http://<CPA-HOST>:8317/v0/resource/plugins/freetier/console
 ```
 
-- Click **"添加账号 ▾" (Add Account)**, choose a provider, and complete the browser OAuth flow or enter an API Key (no account cap).
-- When running on a remote host, Docker, or WSL where `127.0.0.1` callbacks (such as Trae or CodeArts) cannot reach the container directly, expand **"回调没到插件？粘贴回调链接"** in the login box and paste the full localhost callback URL from your browser's address bar.
+- In the console, click **"Add account ▾"**, choose the corresponding provider, and follow the on-page prompts to complete OAuth authorization, SMS verification code login, or manual credential entry (native credential JSON / API Key; no account cap).
+- When deployed on a remote server / Docker / WSL, logging in with Trae, CodeArts, AutoClaw Global, or Raccoon may leave the browser on a `localhost` / `127.0.0.1` callback page; expand **"Callback didn’t reach the plugin? Paste the callback URL"** below the login box and paste the full callback URL.
 
 ### 2. Call the API
 
-Call standard CLIProxyAPI endpoints using bare model names or `<vendor>:<model>` prefixes:
+Once an account is added, call it through the standard CLIProxyAPI endpoints. External model IDs are fixed as `<vendor-prefix>-<upstream-model-name>`, with the prefix hardcoded and not configurable, for example `qodercn-GLM-5.3` and `workbuddyglobal-deepseek-v4.1-flash`; fetch the full list with `GET /v1/models`:
 
 ```bash
 # OpenAI Chat Completions
@@ -114,83 +124,88 @@ curl http://localhost:8317/v1/messages \
   -d '{"model":"qodercn-GLM-5.3-Flash","max_tokens":1024,"messages":[{"role":"user","content":"Hello!"}]}'
 ```
 
-### 3. Model Aliases & Cross-Provider Routing
+### 3. Model Aliases and Cross-Provider Routing
 
-In the Models table of the console, click any model ID or its `✎` icon to assign an external alias. Assigning the same alias to models across different providers merges them into a single logical model ID in CLIProxyAPI for automatic cross-provider load balancing and failover.
+In the Models table of the console, click the name in the **Model ID** column or the `✎` icon to set an external model alias. Assigning the same alias to models from different providers (for example setting the flagship models of several providers to `coding-max`) makes the host merge them automatically and perform load balancing and failover across providers.
 
 ### 4. Account Aliases
 
-The Accounts table shows whatever nickname or email the upstream returns, and some platforms only hand out a default nickname that cannot be changed — with several accounts it becomes impossible to tell them apart. Click the account name or its `✎` icon to set a custom alias; the editor is prefilled with the current name, and the display order becomes **alias → upstream nickname/email → file name → account ID**. Saving an empty value, or typing the original name back, means "no alias" — the record is cleared and the upstream name is used, so behavior is unchanged when no alias is set.
+The Account column in the account overview shows the nickname/email returned by upstream by default; some platforms only provide an immutable default nickname, making multiple accounts hard to distinguish. Click the name in that column or the `✎` icon to set a custom alias; the editor prefills the current name, and the display order becomes **alias → upstream nickname/email → file name → account ID**. Saving an empty value or entering the original name counts as no alias (the record is cleared and the upstream name is used); behavior is unchanged when no alias is set.
 
-Aliases are stored in `state.json` under `account_aliases`, keyed by account identity (the credential file name, i.e. `core.Credential.FileID`) rather than by nickname or token, so they survive token refresh and re-login into the same credential file.
+Aliases are recorded by **account identity** (the credential file name, i.e. the `account_aliases` key in `state.json`), unrelated to upstream nickname or token, so aliases survive token refresh and re-login that writes back to the same credential file.
 
-### 5. Batch Tasks & Rate Limits
+### 5. Batch Tasks and Rate Limits
 
-The console's **Run all tasks** button walks through check-in, growth tasks and activity perks for the selected accounts. Behaviour worth knowing:
+The console's **Run tasks** action executes check-in, growth tasks, activity perks, etc. for the selected accounts in order. A few behavioral conventions:
 
-- **Already-claimed items are not errors**: when a vendor answers "already claimed / already checked in / no such task", the task is reported as skipped, not failed, and stays out of the summary details.
-- **The first 429 ends that account's round**: after one upstream rate-limit response the remaining tasks are not attempted (limits are judged per account, so retrying harder only extends the window). They are marked "rate limited, remaining tasks skipped", leaving a single real error in the summary.
-- **Per-account cooldown**: a rate-limited account is parked for 10 minutes (`rate_limited_until` in `state.json`). Re-running inside that window skips it with "cooldown until HH:MM" and resumes automatically afterwards.
-- The summary lists only actionable problems; benign skips are counted but not spelled out.
+- **Already-claimed items are not repeated errors**: when a vendor answers "already claimed / already checked in / no such task", it is skipped as a normal status, not counted as a failure, and does not appear in the summary details.
+- **Stop immediately on 429**: after the first 429 for an account, remaining tasks are not attempted (upstream risk control is per account, so longer retry intervals do not help); remaining tasks are marked "upstream rate limited (429), remaining tasks skipped", and the summary keeps only one real error.
+- **Account-level cooldown**: after hitting a rate limit, the account enters a 10-minute cooldown (recorded as `rate_limited_until` in `state.json`). Running batch tasks again during the cooldown skips it and states "until HH:MM"; it recovers automatically when the cooldown expires, with no manual intervention.
+- The result summary lists only problems that actually need attention; `already claimed / already checked in / no such task / remaining tasks skipped` count only toward the "not executed" total and do not take detail lines.
 
 ## Configuration
 
-Configure under `plugins.configs.freetier` in `config.yaml` (runtime settings can also be toggled live in the web console):
+The following common settings can be configured under `plugins.configs.freetier` in the host `config.yaml` (most runtime settings can be adjusted directly on the console page and take effect immediately):
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `enabled_realms` | string | `cn,global` | Enabled regions (`cn` / `global`) |
-| `auto_checkin` | bool | `true` | Enable automated daily check-in |
-| `auto_checkin_at` | string | `10:00` | Daily check-in time (`HH:MM`, local time). Scheduling is hourly, so any minute above 0 rounds up to the next hour and the run never fires before the configured time |
-| `auto_tasks` | bool | `true` | Enable automated daily tasks |
-| `auto_raccoon_daily_grant` | bool | `true` | Enable the raccoon daily-points task: calls the web `setting_info` endpoint once a day to have the server grant that day's points (idempotent; runs at 08:00 by default) |
-| `codearts_credit_enabled` | bool | `false` | Explicitly enable credit-billed CodeArts inference; no automatic channel fallback. Refresh models after changing |
-| `disabled_models` | string / list | empty | Disabled models (`vendor:model` or bare name) |
-| `extra_models` | string | empty | Additional model IDs to register (comma-separated) |
-| `state_dir` | string | `~/.freetier-plugin` | State and cache directory |
+| `auto_checkin` | bool | `true` | Automated daily check-in switch (console toggle takes precedence; when disabled, scheduled automatic check-in is skipped and `auto_checkin_at` is not merged into the check-in schedule) |
+| `auto_checkin_at` | string | `10:00` | Daily check-in time (`HH:MM`, local time). Scheduled precisely at minute granularity and DST-aware (if the target minute is skipped by a DST jump, it is deferred to the first valid minute after it); merged into the effective check-in schedule as a union only when `auto_checkin` is enabled |
+| `auto_tasks` | bool | `true` | Automated daily tasks switch |
+| `auto_raccoon_daily_grant` | bool | `true` | Raccoon "daily points" task switch: calls the web `setting_info` endpoint once daily to trigger the server to grant that day's daily points (idempotent; already granted points are not repeated; runs at 08:00 by default) |
+| `codearts_credit_enabled` | bool | `false` | Explicitly enable CodeArts credit inference (consumes account credits); default welfare channel, no automatic switching on failure. Refresh model catalog after changing |
+| `disabled_models` | string / list | empty | Disabled model list (`vendor:model` or bare name, merged with console checkboxes) |
+| `extra_models` | string | empty | Additional model names to register (comma-separated) |
+| `state_dir` | string | `~/.freetier-plugin` | State and cache directory (explicit configuration wins; when unset, falls back in order to env `FREETIER2API_PLUGIN_HOME`, `~/.cli-proxy-api/freetier` (if `~/.cli-proxy-api` exists), and `~/.freetier-plugin`; if the user home directory is unavailable, falls back to `.freetier-plugin` under the system temp directory) |
 | `log_level` | string | `info` | Log level: `debug` / `info` / `error` |
 | `log_to_file` | bool | `false` | Also write logs to `<state_dir>/logs/`, one file per day |
 | `log_to_host` | bool | `true` | Mirror plugin logs into the host `main.log` so they show up in the CLIProxyAPI panel log page |
-| `host_log_file` | string | auto-detect | Host log path. Empty means derive `<base>/auths/logs/main.log` or `<base>/logs/main.log` from `state_dir`; disabled when neither exists |
+| `host_log_file` | string | auto-detect | Host log file path. Empty means derive `<base>/auths/logs/main.log` or `<base>/logs/main.log` from `state_dir`; disabled when neither exists |
 | `host_log_level` | string | `info` | Minimum level mirrored to the host log: `debug` / `info` / `error` |
 
 ## Project Architecture
 
 ```text
 package main / cgo        C ABI entry (main.go / cgo.go)
-  └─ internal/app         composition root and ABI adapter
-       ├─ internal/admin    management HTTP API + config + model catalog + console
-       ├─ internal/tasks    vendor-neutral task catalog/scheduler/queue/engine
-       ├─ internal/auth     account enumeration/batch/quota formatting + login sessions
-       ├─ internal/vendors/<name>   provider protocol and adapter layer (single package, closed filename whitelist)
+  └─ internal/app         composition root and ABI adapter (lifecycle, RPC dispatch, five capability groups)
+       ├─ internal/admin    management API: HTTP routing/response + global config + model catalog + console page
+       ├─ internal/tasks    vendor-neutral task catalog, scheduler, queue and execution engine
+       ├─ internal/auth     account enumeration/dedup/batch execution/quota formatting + login session registry
+       ├─ internal/catalog  model snapshot persistence helper package (currently only Configure is called by internal/app/config.go; actual model cache persistence goes through state.json)
+       ├─ internal/vendors/<name>   provider protocol and adapter layer (single package; directory names must start with a lowercase letter and contain only lowercase letters/digits; closed filename whitelist)
        │    ├─ adapter.go           [required] core.Vendor implementation + Instances/Configure/Match + ConfigFields
-       │    ├─ chat.go              [required] protocol endpoints, signing/headers, payload transforms, Chat/ChatStream, SSE
-       │    ├─ credential.go        [required] credential parsing/ownership/storage, device identity, helpers
-       │    ├─ models.go            [required] model catalog/probing + bundledModels() fallback
+       │    ├─ chat.go              [required] protocol endpoints/signing/request headers/payload transforms/transport/Chat/ChatStream/SSE
+       │    ├─ credential.go        [required] credential parsing/ownership/storage JSON merge/device identity/credential helpers (does not call host write-back directly; refresh write-back orchestrated by internal/tasks + internal/app; login/import/enable-disable saves handled by internal/admin)
+       │    ├─ models.go            [required] model catalog fetch/upstream probing and rate parsing (cache and fallback uniformly managed by internal/admin + state.json)
        │    ├─ errors.go            [required] upstream error classification and retryability
        │    ├─ login.go             [required] AuthMode + login flows + refresh (exactly one)
-       │    ├─ tasks.go             [optional] quota/check-in/plans/tasks/daily rewards/account profile
+       │    ├─ tasks.go             [optional] quota/check-in/plan claim/tasks/daily rewards/account profile
+       │    ├─ clientid.go          [optional] third-party client identity signature normalization
+       │    ├─ trials.go            [optional] trial model expiry pruning (counted from first use, persisted locally)
        │    ├─ *_test.go            [as needed] beside the source; live tests use *_live_test.go
        │    └─ assets/              [as needed] go:embed resources
-       └─ internal/core            vendor-neutral contracts
+       └─ internal/core            vendor-neutral contracts (Vendor, capability interfaces, registry, credentials, error classification)
 ```
 
-- Vendor packages may depend only on `core` + `hostbridge` + `logger`.
-- `internal/core` depends only on the standard library; only `internal/app/vendors.go` may import concrete vendors.
-- Every new internal package must declare its layer boundary (`layerRules` / `internalPackages`).
-- Root-package (C ABI) tests live beside the source (`cgo_test.go`; host-buffer and read-only-page cases in `cgo_hostbuffer_test.go` on POSIX), not under `tests/`.
+- Production code in vendor packages may only import the internal packages `catalog` (model snapshot) + `core` (contracts) + `hostbridge` (host communication) + `logger` (logging), not one more; the standard library and `cpasdk` remain available, and `tests/integration` and `tests/live` may directly import internal packages for integration tests as needed.
+- `internal/core` depends only on `cpasdk` and the standard library; `internal/app` is the top layer, and only `internal/app/vendors.go` may import concrete vendors.
+- Every new internal package must explicitly declare its layer boundary (`layerRules` / `internalPackages`).
+- Root-package (C ABI) unit tests live beside the source (`cgo_test.go`; host-memory / read-only-page cases in `cgo_hostbuffer_test.go` on POSIX), not under `tests/`.
 
-## Acknowledgments & Third-Party Notices
+## Acknowledgments and Source
 
-This project references or adapts protocol designs, ABI contracts, and metadata from the following open-source projects:
+This project originates from and evolves independently based on the upstream **[cxy2730/CLIProxyAPI-freetier2api-plugin](https://github.com/cxy2730/CLIProxyAPI-freetier2api-plugin)** (MIT), retaining its open-source attribution and core plugin architecture. The current quota-hub repository is licensed under the MIT License; see [LICENSE](LICENSE).
 
-- **[router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)** (MIT): Host plugin ABI/API contracts (`cpasdk/`) and HTTP/SSE bridge design.
-- **[Sliverkiss/workbuddy2api](https://github.com/Sliverkiss/workbuddy2api)** & **[linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel)** (MIT): WorkBuddy protocol adaptation, prompt sanitization, and task system reference.
-- **[aimod-cc/Agent2API](https://github.com/aimod-cc/Agent2API)**: AutoClaw and Raccoon protocol adaptation (header set/signing, proxy channel, authorize login, model catalog, points & check-in semantics) reference.
+In addition, the host contracts, parts of the provider protocol research, and model metadata reference or derive from the following open-source projects; our thanks to them:
+
+- **[router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)** (MIT): host plugin ABI/API contracts (`cpasdk/`) and HTTP/SSE bridge design.
+- **`Sliverkiss/workbuddy2api`** (original repository no longer accessible) and **[linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel)** (MIT): WorkBuddy protocol adaptation, prompt sanitization, and daily task system reference.
+- **[aimod-cc/Agent2API](https://github.com/aimod-cc/Agent2API)**: AutoClaw and Raccoon protocol adaptation (header set/signing, proxy channel, authorization login, model catalog, points and check-in semantics) reference.
 
 ## Contributing
 
-Friendly discussion is welcome. If you run into issues, try asking Claude Code, Codex, or similar tools for help first — most problems can be solved that way. PRs are even better.
+Issues and PRs are welcome; before developing, please read the architecture guards and build constraints in [AGENTS.md](AGENTS.md).
 
 ## License
 
