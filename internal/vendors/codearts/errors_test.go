@@ -17,11 +17,7 @@ const streamErrorFrame = `{"error_code":"InferHub.4004.200","error_msg":"benefit
 	`{"error_code":"InferHub.4004.200","error_msg":"modelId: codearts-glm-5.3"},` +
 	`{"error_code":"InferHub.4004.200","error_msg":"traceId: trace-fixture-0001"}]}`
 
-// TestErrorFromPayloadKeepsUpstreamTrace 锁定 200 包体/帧里业务错误的识别与原文保留。
-//
-// 上游把 requestId / traceId 埋在 details[] 里：丢掉它们，用户就没有任何可反馈
-// 给上游的线索；而分类若落到 credential，宿主会直接禁用凭证。
-func TestErrorFromPayloadKeepsUpstreamTrace(t *testing.T) {
+func TestErrorFromPayloadRedactsUpstreamTrace(t *testing.T) {
 	failure, okFailure := ErrorFromPayload([]byte(streamErrorFrame))
 	if !okFailure {
 		t.Fatal("error_code/error_msg 信封必须被识别为业务错误")
@@ -32,11 +28,8 @@ func TestErrorFromPayloadKeepsUpstreamTrace(t *testing.T) {
 	if failure.Code != "InferHub.4004.200" {
 		t.Fatalf("code = %q, want InferHub.4004.200", failure.Code)
 	}
-	for _, want := range []string{"benefit not found", "requestId=req-fixture-0001",
-		"traceId=trace-fixture-0001", "code=InferHub.4004.200"} {
-		if !strings.Contains(failure.Msg, want) {
-			t.Fatalf("message 缺少 %q: %s", want, failure.Msg)
-		}
+	if failure.Msg != "CodeArts 上游缺少免费福利配额" {
+		t.Fatal("业务错误必须使用固定摘要")
 	}
 	if strings.Contains(failure.Msg, benefitHint) {
 		t.Fatal("分类层不应把对话操作指引带进管理端签到结果")
@@ -57,21 +50,21 @@ func TestErrorFromPayloadIgnoresNormalFrames(t *testing.T) {
 	}
 }
 
-// TestClassifyHTTPEnvelopeKeepsTrace 验证 HTTP 错误体同样按信封解析。
-func TestClassifyHTTPEnvelopeKeepsTrace(t *testing.T) {
+// TestClassifyHTTPEnvelopeRedactsTrace 验证 HTTP 错误体同样按信封解析。
+func TestClassifyHTTPEnvelopeRedactsTrace(t *testing.T) {
 	failure := Classify(http.StatusForbidden, streamErrorFrame)
 	if failure.Kind != core.FailureKindCredential {
 		t.Fatalf("kind = %s, want credential（HTTP 403 的处置沿用原规则）", failure.Kind)
 	}
-	if !strings.Contains(failure.Msg, "requestId=req-fixture-0001") {
-		t.Fatalf("HTTP 错误体也要保留 requestId: %s", failure.Msg)
+	if strings.Contains(failure.Error(), "req-fixture-0001") {
+		t.Fatal("HTTP 错误泄露 requestId")
 	}
 }
 
 // TestClassifyEmptyBodyIsReadable 验证上游 500 无正文时也有可读原因。
 func TestClassifyEmptyBodyIsReadable(t *testing.T) {
 	failure := Classify(http.StatusInternalServerError, "")
-	if failure.Kind != core.FailureKindTransient || failure.Msg != http.StatusText(http.StatusInternalServerError) {
+	if failure.Kind != core.FailureKindTransient || failure.Msg != "CodeArts 上游服务暂时不可用" {
 		t.Fatalf("failure = %+v, want transient + readable status text", failure)
 	}
 }
@@ -96,8 +89,8 @@ func TestOpenAIErrorFrame(t *testing.T) {
 	if errUnmarshal := json.Unmarshal(frame, &payload); errUnmarshal != nil {
 		t.Fatalf("decode error frame: %v (%s)", errUnmarshal, frame)
 	}
-	if !strings.Contains(payload.Error.Message, "benefit not found") {
-		t.Fatalf("message 必须保留上游原文: %s", payload.Error.Message)
+	if strings.Contains(string(frame), "fixture-0001") {
+		t.Fatal("错误帧泄露上游追踪字段")
 	}
 	if !strings.Contains(payload.Error.Message, benefitHint) || strings.Contains(failure.Msg, benefitHint) {
 		t.Fatal("对话帧应追加指引且不修改原始分类错误")
@@ -107,12 +100,12 @@ func TestOpenAIErrorFrame(t *testing.T) {
 	}
 }
 
-// TestClassifySnapErrors 锁住 snap 网关错误的分类：正文原因要保留，STS 过期
+// TestClassifySnapErrors 锁住 snap 网关错误的分类：STS 过期
 // 必须归成可续期的凭证错误（状态 401），宿主的保活重试才会触发。
 func TestClassifySnapErrors(t *testing.T) {
 	signature := Classify(400, `{"error_code":"APIG.0301","error_msg":"verify ak sk signature fail"}`)
-	if !strings.Contains(signature.Msg, "APIG.0301") || !strings.Contains(signature.Msg, "signature fail") {
-		t.Fatalf("签名错误正文丢失: %q", signature.Msg)
+	if signature.HTTPStatus() != http.StatusBadRequest || strings.Contains(signature.Error(), "signature fail") {
+		t.Fatal("签名错误须保留状态并移除正文")
 	}
 
 	expired := Classify(400, `{"error_code":"APIG.0602","error_msg":"Bad request: the security token has expired"}`)

@@ -25,14 +25,16 @@ services:
     # 仅绑定宿主机回环地址，不对外暴露 8317。
     ports:
       - "127.0.0.1:8317:8317"
+    tmpfs:
+      # CPA 会把失败请求正文写入独立错误日志，将日志目录放到临时文件系统。
+      - /CLIProxyAPI/logs:size=32m,mode=0700
     volumes:
       # 单文件可写挂载：CPA 启动时会原地回写 server-id 与 management.secret-key 哈希。
       # 首次启动前请先 `cp config.example.yaml config.yaml` 并修改占位密钥。
       - ./config.yaml:/CLIProxyAPI/config.yaml
       # 上述 freetier-plugin 产出的动态库。
       - freetier-plugins:/CLIProxyAPI/plugins:ro
-      # 宿主凭证目录（oauth.auth-dir=/data/auths）；日志落在 /data/auths/logs/main.log，
-      # 正好命中插件 host_log_file 自动探测的第一候选。
+      # 宿主凭证目录（oauth.auth-dir=/data/auths），与 CPA 临时日志目录分开。
       - ./freetier/auths:/data/auths
       # 插件状态目录（state_dir=/data/freetier）：state.json / machine_salt 等。
       - ./freetier/freetier:/data/freetier

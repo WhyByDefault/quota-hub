@@ -75,7 +75,7 @@ func TestCheckinClaimsBenefitsIndependentlyOfCredits(t *testing.T) {
 		{
 			name: "网关200业务错误不得当作未开放", activity: already,
 			gateway: `{"error_code":"4004","error_msg":"benefit not found"}`, wantError: true,
-			wantMessages: []string{"今天已领取", "benefit not found"},
+			wantMessages: []string{"今天已领取", "缺少免费福利配额"},
 		},
 		{
 			name: "领取空响应不得误报成功", activity: already, benefitClaim: `{}`,

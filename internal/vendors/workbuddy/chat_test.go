@@ -96,10 +96,7 @@ func TestStreamNormalizesFrames(t *testing.T) {
 	}
 }
 
-// TestStreamPassesThroughErrorFrames 验证错误帧原样透传。
-//
-// 上游的错误信息比我们重建的更有诊断价值，不该被白名单改写。
-func TestStreamPassesThroughErrorFrames(t *testing.T) {
+func TestStreamRedactsErrorFrames(t *testing.T) {
 	stream := strings.Join([]string{
 		`data: {"error":{"message":"upstream blew up","code":"500"}}`,
 		"",
@@ -121,8 +118,8 @@ func TestStreamPassesThroughErrorFrames(t *testing.T) {
 		t.Fatalf("expected 1 frame, got %d", len(frames))
 	}
 	frame := string(frames[0])
-	if !strings.Contains(frame, "upstream blew up") {
-		t.Fatalf("error message must be preserved verbatim: %s", frame)
+	if strings.Contains(frame, "upstream blew up") || !strings.Contains(frame, "上游返回流式错误") {
+		t.Fatal("流式错误帧必须只包含固定错误摘要")
 	}
 	if !strings.Contains(frame, "gateway_hint") {
 		t.Fatalf("hint must be attached to the error frame: %s", frame)

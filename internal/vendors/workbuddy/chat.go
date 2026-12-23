@@ -192,7 +192,7 @@ func unwrapEnvelope(status int, body string, header http.Header) (json.RawMessag
 	var envelope apiEnvelope
 	if errUnmarshal := json.Unmarshal([]byte(body), &envelope); errUnmarshal != nil {
 		// 响应不是 JSON：说明上游返回了非预期内容（HTML 错误页等）。
-		return nil, &core.Failure{Kind: core.FailureKindClient, Status: status, Msg: core.Truncate(body, 512)}
+		return nil, &core.Failure{Kind: core.FailureKindClient, Status: status, Msg: "WorkBuddy 上游响应格式无效"}
 	}
 	if envelope.Code != 0 {
 		return nil, enrichClassifyError(status, body, header)
@@ -349,7 +349,7 @@ func transientError(err error) *core.Failure {
 	if err == nil {
 		return nil
 	}
-	return &core.Failure{Kind: core.FailureKindServer, Status: 0, Msg: err.Error()}
+	return &core.Failure{Kind: core.FailureKindServer, Status: 0, Msg: "WorkBuddy 上游连接失败"}
 }
 
 // Chat 发起一次对话并聚合为非流式响应。
@@ -1088,7 +1088,7 @@ func Stream(body io.Reader, opts StreamOptions) (StreamStats, error) {
 			continue
 		}
 
-		// 积分耗尽交给宿主调度，其他错误帧原样透传，可选附加提示。
+		// 积分耗尽交给宿主调度，其他已识别的错误帧只输出固定摘要。
 		// 先做子串预判：错误帧极少，不该为每一帧多解一次 JSON。
 		if strings.Contains(payload, `"error"`) && isErrorFrame(payload) {
 			if failure := creditStreamError(payload); failure != nil {
@@ -1096,7 +1096,7 @@ func Stream(body io.Reader, opts StreamOptions) (StreamStats, error) {
 			}
 			stats.Frames++
 			sawAny = true
-			if errEmit := opts.emit([]byte(attachHint(payload, opts.Hint))); errEmit != nil {
+			if errEmit := opts.emit(summarizeErrorFrame(payload, opts.Hint)); errEmit != nil {
 				return stats, errEmit
 			}
 			continue
@@ -1217,33 +1217,20 @@ func isErrorFrame(payload string) bool {
 	return len(probe.Error) > 0 && string(probe.Error) != "null"
 }
 
-// attachHint 给错误帧附加提示文案（只加不改）。
-func attachHint(payload string, hint func(code string) string) string {
-	if hint == nil {
-		return payload
+func summarizeErrorFrame(payload string, hint func(code string) string) []byte {
+	errorField := map[string]string{"message": "WorkBuddy 上游返回流式错误", "type": "upstream_error"}
+	if hint != nil {
+		var frame struct {
+			Error struct{ Code string }
+		}
+		if json.Unmarshal([]byte(payload), &frame) == nil {
+			if text := strings.TrimSpace(hint(frame.Error.Code)); text != "" {
+				errorField["gateway_hint"] = text
+			}
+		}
 	}
-	var frame map[string]any
-	if errUnmarshal := json.Unmarshal([]byte(payload), &frame); errUnmarshal != nil {
-		return payload
-	}
-	errorField, okError := frame["error"].(map[string]any)
-	if !okError {
-		return payload
-	}
-	if _, okHint := errorField["gateway_hint"]; okHint {
-		return payload
-	}
-	code, _ := errorField["code"].(string)
-	text := hint(code)
-	if strings.TrimSpace(text) == "" {
-		return payload
-	}
-	errorField["gateway_hint"] = text
-	encoded, errEncode := json.Marshal(frame)
-	if errEncode != nil {
-		return payload
-	}
-	return string(encoded)
+	encoded, _ := json.Marshal(map[string]any{"error": errorField})
+	return encoded
 }
 
 func toFloat64(value any) (float64, bool) {
@@ -1307,7 +1294,7 @@ func Aggregate(body io.Reader) ([]byte, error) {
 			if failure := creditStreamError(payload); failure != nil {
 				return nil, failure
 			}
-			return nil, fmt.Errorf("upstream error: %s", core.Truncate(payload, 512))
+			return nil, fmt.Errorf("WorkBuddy 上游返回流式错误")
 		}
 		validEvents++
 

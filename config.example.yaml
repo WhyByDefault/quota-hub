@@ -37,9 +37,10 @@ oauth:
 observability:
   logs:
     debug: false
-    # 写入 /data/auths/logs/main.log（CPA 默认 logs 目录不可写时回退到 auth-dir/logs），
-    # 插件通过 host_log_file 把插件日志镜像到同一文件，宿主管理面板日志页可见。
+    # Compose 将 CPA 日志目录挂载为 tmpfs。宿主失败请求的错误日志仍可能包含正文。
     logging-to-file: true
+    request-log: false
+    error-logs-max-files: 3
 
 plugins:
   enabled: true
@@ -52,7 +53,7 @@ plugins:
       state_dir: "/data/freetier"
       log_level: "info"
       log_to_host: true
-      host_log_file: "/data/auths/logs/main.log"
+      host_log_file: "/CLIProxyAPI/logs/main.log"
       # 宿主文件仅镜像 ERROR，插件 stderr 保留 INFO。
       host_log_level: "error"
       # 默认关闭自动任务，避免刚启动就产生上游流量；需要时在控制台或此处开启。

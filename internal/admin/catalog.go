@@ -819,7 +819,7 @@ func (c *Catalog) ApplyAliases(vendorID string, models []pluginapi.ModelInfo) []
 			model.Name = manual
 			model.DisplayName = manual
 		case manual != "":
-			logger.Info("模型：%s 的别名 %q 与同渠道其它模型 ID 撞车，本次不生效", bare, manual)
+			logger.Info("模型别名与同渠道其它模型 ID 冲突，已跳过")
 		case tagged != "" && !present[strings.ToLower(tagged)]:
 			// 自动渠道标识不覆盖：手动别名优先；tag 后的名字撞上**同供应商
 			// 清单里的其他模型**时放弃标识（防路由歧义；跨供应商本就不合并）。
@@ -870,7 +870,7 @@ func (c *Catalog) ResolveOutboundModel(vendorID, model string) string {
 		if c.registeredLocked(vendorID, bare) {
 			return bare
 		}
-		logger.Debug("模型：忽略别名 %q → %q（%s 已不再注册该模型）", alias, bare, vendorID)
+		logger.Debug("模型：忽略已下线模型的别名（供应商=%s）", vendorID)
 	}
 	// 自动渠道标识的还原：prefix / suffix **两种形态都试**（不依赖当前模式）。
 	// 模式切换后（如 prefix→off/suffix）宿主注册表仍是旧名字，客户端手里的

@@ -105,78 +105,78 @@ func Classify(status int, body string) *core.Failure {
 	// 0) 模型级避让：只比对独立字段，绝不做整段文本子串匹配——
 	// 否则 "11102" 撞在 requestId 上会误避让一个可用模型。
 	if isModelBlocked(status, body) {
-		return &core.Failure{Kind: core.FailureKindModelBlocked, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindModelBlocked, Status: status, Msg: "WorkBuddy 上游模型不可用"}
 	}
 	// 渠道校验失败（11128）：上游常把它包在 HTTP 500 里返回，但它是请求级拒绝。
 	// 按 5xx 处理会让宿主把全部账号当服务端故障冷却，后续重试退化成
 	// 503 auth_unavailable（只剩数字码，可读说明丢失）。这里改写成 400，
-	// 并把多语言正文折叠成一条可读消息（原文由调用方写进日志留证）。
+	// 并提供固定的用户提示。
 	if codeMarker(lower, channelRejectedCode) || core.ContainsAny(lower, channelRejectedMarkers) {
 		return &core.Failure{Kind: core.FailureKindChannelRejected, Status: http.StatusBadRequest,
-			Code: channelRejectedCode, Msg: channelRejectedMessage(body)}
+			Code: channelRejectedCode, Msg: "WorkBuddy 上游渠道校验拒绝该请求（11128）"}
 	}
 	// 1) 余额耗尽（明确的 402）。
 	if status == http.StatusPaymentRequired {
-		return &core.Failure{Kind: core.FailureKindHardCredit, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindHardCredit, Status: status, Msg: "WorkBuddy 上游额度不足"}
 	}
 	// 2) 会话失效。
 	if core.ContainsAny(lower, sessionDeadMarkers) {
-		return &core.Failure{Kind: core.FailureKindSessionDead, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindSessionDead, Status: status, Msg: "WorkBuddy 上游会话已失效"}
 	}
 	// 3) 账号级故障（注意：不能按 11140 判定——该 code 也承载模型级限流文案）。
 	if core.ContainsAny(lower, accountFaultMarkers) {
-		return &core.Failure{Kind: core.FailureKindAccountFault, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindAccountFault, Status: status, Msg: "WorkBuddy 上游账号不可用"}
 	}
 	// 4) 429 + 业务码 14018 表示余额真的耗尽。
 	if status == http.StatusTooManyRequests && hasBusinessCode(body, "14018") {
-		return &core.Failure{Kind: core.FailureKindHardCredit, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindHardCredit, Status: status, Msg: "WorkBuddy 上游额度不足"}
 	}
 	// 5) 普通限流。
 	if status == http.StatusTooManyRequests {
-		return &core.Failure{Kind: core.FailureKindSoftRate, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindSoftRate, Status: status, Msg: "WorkBuddy 上游请求受限，请稍后重试"}
 	}
 	// 6) 余额关键词（在 429 之后）。
 	if core.ContainsAny(lower, hardMarkers) {
-		return &core.Failure{Kind: core.FailureKindHardCredit, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindHardCredit, Status: status, Msg: "WorkBuddy 上游额度不足"}
 	}
 	// 7) 限流关键词。
 	if core.ContainsAny(lower, softRateMarkers) {
-		return &core.Failure{Kind: core.FailureKindSoftRate, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindSoftRate, Status: status, Msg: "WorkBuddy 上游请求受限，请稍后重试"}
 	}
 	// 8) 上下文超限（请求级）。
 	if (status == http.StatusBadRequest || status == http.StatusNotFound || status == http.StatusRequestEntityTooLarge) &&
 		core.ContainsAny(body, promptTooLongMarkers) {
-		return &core.Failure{Kind: core.FailureKindPromptTooLong, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindPromptTooLong, Status: status, Msg: "WorkBuddy 上游请求超出上下文限制"}
 	}
 	// 9) 偶发 404。
 	if status == http.StatusNotFound {
-		return &core.Failure{Kind: core.FailureKindNotFound, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindNotFound, Status: status, Msg: "WorkBuddy 上游请求资源不存在"}
 	}
 	// 10) 上游故障。
 	if status >= 500 {
-		return &core.Failure{Kind: core.FailureKindServer, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindServer, Status: status, Msg: "WorkBuddy 上游服务暂时不可用"}
 	}
 	// 11) WAF 拦截：403 且没有业务信封（说明不是上游业务返回的）。
 	if IsWAFBlocked(status, body) {
-		return &core.Failure{Kind: core.FailureKindWAFBlock, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindWAFBlock, Status: status, Msg: "WorkBuddy 上游安全网关拒绝请求"}
 	}
 	// 12) 图片无效。
 	if status == http.StatusBadRequest && (codeMarker(lower, "11135") || core.ContainsAny(lower, invalidImageMarkers)) {
-		return &core.Failure{Kind: core.FailureKindImageInvalid, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindImageInvalid, Status: status, Msg: "WorkBuddy 上游图片参数无效"}
 	}
 	// 13) 内容策略拦截。
 	if status >= 400 && core.ContainsAny(lower, contentBlockedMarkers) {
-		return &core.Failure{Kind: core.FailureKindContentBlocked, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindContentBlocked, Status: status, Msg: "WorkBuddy 上游内容审核未通过"}
 	}
 	// 14) 参数非法。
 	if status >= 400 && (strings.Contains(lower, badParamsMarkerMsg) || strings.Contains(body, badParamsMarkerCode)) {
-		return &core.Failure{Kind: core.FailureKindBadParams, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindBadParams, Status: status, Msg: "WorkBuddy 上游请求参数无效"}
 	}
 	// 15) 其他 4xx。
 	if status >= 400 {
-		return &core.Failure{Kind: core.FailureKindClient, Status: status, Msg: body}
+		return &core.Failure{Kind: core.FailureKindClient, Status: status, Msg: "WorkBuddy 上游请求被拒绝"}
 	}
-	return &core.Failure{Kind: core.FailureKindNone, Status: status, Msg: body}
+	return &core.Failure{Kind: core.FailureKindNone, Status: status, Msg: "WorkBuddy 上游响应未包含可识别结果"}
 }
 
 // A successful HTTP handshake can still carry an explicit credit error in SSE.
@@ -235,54 +235,6 @@ func objectHasModelBlock(fields map[string]any) bool {
 		}
 	}
 	return false
-}
-
-// channelRejectedMessage 把 11128 的正文折叠成一条可读、可反馈的错误消息。
-//
-// 为什么要折叠：上游正文同时带 msg / displayMsg / displayTips 的中英繁体三份文案，
-// 原样透传会把「为什么被拦、找谁对齐」淹在 JSON 里，用户看到的只是一坨 500。
-// 折叠后只留三段：上游英文 msg（可搜索）、面向用户的中文提示、requestId。
-func channelRejectedMessage(body string) string {
-	var payload struct {
-		Msg         string            `json:"msg"`
-		RequestID   string            `json:"requestId"`
-		DisplayMsg  map[string]string `json:"displayMsg"`
-		DisplayTips map[string]string `json:"displayTips"`
-	}
-	text := ""
-	if errUnmarshal := json.Unmarshal([]byte(body), &payload); errUnmarshal == nil {
-		text = strings.TrimSpace(payload.Msg)
-		if hint := localizedText(payload.DisplayTips, payload.DisplayMsg); hint != "" {
-			if text != "" {
-				text += " — "
-			}
-			text += hint
-		}
-	}
-	if text == "" {
-		// 正文不是可解析的业务信封（HTML 拦截页等）：透传截断后的原文，不吞证据。
-		text = core.Truncate(body, 512)
-	}
-	if text == "" {
-		text = "channel verification failed"
-	}
-	trace := "code=" + channelRejectedCode
-	if requestID := strings.TrimSpace(payload.RequestID); requestID != "" {
-		trace += " requestId=" + requestID
-	}
-	return text + " (" + trace + ")"
-}
-
-// localizedText 按「中文 > 英文 > 繁体」取第一条非空文案；tips 优先于 msg。
-func localizedText(tips, msg map[string]string) string {
-	for _, source := range []map[string]string{tips, msg} {
-		for _, key := range []string{"zh", "en", "zh-hant"} {
-			if text := strings.TrimSpace(source[key]); text != "" {
-				return text
-			}
-		}
-	}
-	return ""
 }
 
 // IsWAFBlocked 判断是否为 WAF 拦截。

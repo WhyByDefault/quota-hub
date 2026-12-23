@@ -39,22 +39,23 @@ type RetryHinter interface {
 	RetryAfter() time.Duration
 }
 
-// UpstreamDetail 由能提供上游原始响应正文的错误实现。
-//
-// 用途：流式错误帧与日志里优先给用户看上游原文（诊断价值更高），
-// 而不是插件重写的分类描述。
+// UpstreamDetail 由能提供调用方可见错误文案的供应商错误实现。
+// 该文案可通过流式错误帧发送，请使用脱敏摘要。
 type UpstreamDetail interface {
 	error
 	UpstreamMessage() string
 }
 
-// ToPluginError 把供应商错误翻译成宿主契约错误。
+// ToPluginError 把供应商错误翻译成宿主契约错误。已翻译的错误直接保留。
 //
 // 非分类错误按 502 可重试处理：那通常是本地问题（编解码、连接），
 // 换号重试是安全的。
 func ToPluginError(err error) error {
 	if err == nil {
 		return nil
+	}
+	if pluginErr, ok := err.(*PluginError); ok {
+		return pluginErr
 	}
 	var upstreamErr UpstreamError
 	if errors.As(err, &upstreamErr) {
@@ -131,6 +132,15 @@ func classifyTransportError(err error) *Failure {
 		return nil
 	}
 	return &Failure{Kind: transportKind(status), Status: status, Msg: transportMessage(status, message)}
+}
+
+// SummarizeTransportError 保留宿主桥可识别的 HTTP 分类，移除 URL 和上游原文。
+func SummarizeTransportError(err error) error {
+	if failure := classifyTransportError(err); failure != nil {
+		failure.Msg = "上游请求失败"
+		return failure
+	}
+	return &Failure{Kind: FailureKindTransient, Status: http.StatusBadGateway, Msg: "上游连接失败"}
 }
 
 // transportKind 把还原出的状态码映射成可处置分类。
@@ -459,7 +469,7 @@ func (e *Failure) Retryable() bool {
 // UpstreamKind 返回错误分类标识。
 func (e *Failure) UpstreamKind() string { return e.Kind.String() }
 
-// UpstreamMessage 返回上游原始正文（实现 core.UpstreamDetail）。
+// UpstreamMessage 返回供应商提供的对外错误文案（实现 core.UpstreamDetail）。
 func (e *Failure) UpstreamMessage() string {
 	if e == nil {
 		return ""

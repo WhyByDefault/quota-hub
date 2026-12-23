@@ -53,10 +53,13 @@ func TestCodeArtsStreamSurfacesBusinessErrorFrame(t *testing.T) {
 		t.Fatalf("业务错误帧必须下发，实际没有任何帧")
 	}
 	chunk := host.emittedChunks()[0]
-	for _, want := range []string{`"upstream_error"`, "benefit not found", "req-fixture-0001", "trace-fixture-0001"} {
+	for _, want := range []string{`"upstream_error"`, "免费福利通道缺少有效权益"} {
 		if !strings.Contains(chunk, want) {
 			t.Fatalf("错误帧缺少 %q: %s", want, chunk)
 		}
+	}
+	if strings.Contains(chunk, "fixture-0001") || strings.Contains(chunk, "benefit not found") {
+		t.Fatal("流式错误帧泄露上游原文")
 	}
 	if len(host.streamErrors()) != 0 {
 		t.Fatalf("业务错误已经以帧下发，不该再报「断流」: %v", host.streamErrors())
@@ -90,14 +93,15 @@ func TestCodeArtsNonStreamSurfacesBusinessErrorBody(t *testing.T) {
 	if errHandle == nil {
 		t.Fatalf("200 包体里的业务错误必须报错，实际返回 %s", raw)
 	}
-	if !strings.Contains(errHandle.Error(), "benefit not found") {
-		t.Fatalf("错误信息必须保留上游原文: %v", errHandle)
+	if !strings.Contains(errHandle.Error(), "免费福利通道缺少有效权益") ||
+		strings.Contains(errHandle.Error(), "benefit not found") {
+		t.Fatal("错误信息必须使用福利通道摘要")
 	}
 	failure, okFailure := errHandle.(*core.PluginError)
 	if !okFailure {
 		t.Fatalf("应返回 *core.PluginError，实际 %T", errHandle)
 	}
-	if failure.HTTPStatus == http.StatusUnauthorized {
-		t.Fatal("「该模型没有免费福利」不能映射成 401，否则宿主会禁用凭证")
+	if failure.HTTPStatus != http.StatusNotFound || !failure.Retryable {
+		t.Fatal("「该模型没有免费福利」应继续映射为可重试的 HTTP 404")
 	}
 }

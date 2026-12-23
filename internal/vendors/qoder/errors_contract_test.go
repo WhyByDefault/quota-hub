@@ -2,6 +2,7 @@ package qoder
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,12 +15,9 @@ import (
 // 502，客户端把「排队」当服务器故障立刻重打，正好加剧高峰。排队必须是
 // 503 + Retry-After，且不触发宿主换号（模型级排队与账号无关）。
 func TestUpstreamErrorQueueMapsTo503(t *testing.T) {
-	upstream := &UpstreamError{
-		Status:  http.StatusServiceUnavailable,
-		ErrType: ErrTypeModelBusy,
-		Message: "上游模型 auto 排队中（队列 p3）",
-		Queue:   &QueueSignal{Queued: true, ModelKey: "auto", RetryAfterSeconds: 30},
-	}
+	upstream := QueueSignalError(QueueSignal{
+		Queued: true, ModelKey: "synthetic-private", QueueType: "synthetic-private", RetryAfterSeconds: 30,
+	})
 
 	var contract core.UpstreamError = upstream
 	if got := contract.HTTPStatus(); got != http.StatusServiceUnavailable {
@@ -49,6 +47,9 @@ func TestUpstreamErrorQueueMapsTo503(t *testing.T) {
 	}
 	if pluginErr.Retryable {
 		t.Fatal("plugin.Retryable 应为 false")
+	}
+	if strings.Contains(pluginErr.Message, "synthetic-private") {
+		t.Fatal("排队错误泄露上游字段")
 	}
 }
 

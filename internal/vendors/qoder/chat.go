@@ -983,7 +983,7 @@ func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, json
 				return ctx.Err()
 			case err := <-errCh:
 				logger.Debug("流读取完成")
-				return err
+				return WrapTransportError(err)
 			case line := <-lineCh:
 				if line != "" {
 					// onLine 返回 false：消费方已置位 upstreamErr（信封错误帧），
@@ -1745,7 +1745,7 @@ func (b *Bridge) CallQoderWithOpts(ctx context.Context, agent string, messages [
 	originalModel := model
 	model = b.resolveModel(agent, model)
 	if model != originalModel {
-		logger.Debug("模型映射 %s/%s → %s", agent, originalModel, model)
+		logger.Debug("已完成 Qoder 模型映射")
 	}
 	body := DeepCopyMap(b.templateBase)
 
@@ -1919,7 +1919,7 @@ func isRetryableStreamError(err error) bool {
 		if _, queued := QueueSignalFromError(err); queued {
 			return QueueMaxWaits() > 0
 		}
-		return IsTransientUpstream(ue.Status, ue.Detail)
+		return IsTransientUpstream(ue.Status, ue.detail)
 	}
 	return IsTransientTransport(err)
 }
@@ -2247,22 +2247,11 @@ func firstPositiveInt(current int, value interface{}) int {
 // QueueSignalError 是排队等待预算耗尽后的错误：等待一段时间后重试即可，
 // 与额度/凭证无关。
 func QueueSignalError(signal QueueSignal) *UpstreamError {
-	detail := "上游排队中"
-	if signal.ModelKey != "" {
-		detail = "上游模型 " + signal.ModelKey + " 排队中"
-	}
-	if signal.QueueType != "" {
-		detail += "（队列 " + signal.QueueType + "）"
-	}
-	detail += "，等待后重试即可"
 	return &UpstreamError{
-		Status:  503,
-		Detail:  detail,
+		Status:  http.StatusServiceUnavailable,
 		ErrType: ErrTypeModelBusy,
-		Message: detail + "（不是额度或凭证问题；插件已按上游建议等待过，仍不可用）",
-		// 必须把信号本身带上：友好化后的文本里已经没有 isQueued 之类标记，
-		// 上层（isRetryableStreamError / 执行器）要靠这里判断“这是排队，不是瞬时故障”。
-		Queue: &signal,
+		Message: "Qoder 上游模型仍在排队，请稍后重试",
+		Queue:   &signal,
 	}
 }
 
@@ -2277,7 +2266,7 @@ func QueueSignalFromError(err error) (QueueSignal, bool) {
 		if upstream.Queue != nil {
 			return *upstream.Queue, true
 		}
-		if signal, queued := ParseQueueSignal(upstream.Detail); queued {
+		if signal, queued := ParseQueueSignal(upstream.detail); queued {
 			return signal, true
 		}
 	}

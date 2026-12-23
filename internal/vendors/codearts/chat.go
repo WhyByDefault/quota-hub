@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"freetier2api-plugin/internal/core"
 	"freetier2api-plugin/internal/hostbridge"
 )
 
@@ -39,7 +40,7 @@ func Chat(ctx context.Context, baseURL string, req ChatRequest) ([]byte, error) 
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if errRead != nil {
-		return nil, fmt.Errorf("read codearts response: %w", errRead)
+		return nil, core.SummarizeTransportError(errRead)
 	}
 
 	if resp.StatusCode >= 400 {
@@ -145,7 +146,7 @@ func doCodeArtsRequest(ctx context.Context, baseURL string, req ChatRequest) (*h
 	client := hostbridge.Client(ctx, timeout)
 	resp, errCall := client.Do(httpReq)
 	if errCall != nil {
-		return nil, fmt.Errorf("codearts request failed: %w", errCall)
+		return nil, core.SummarizeTransportError(errCall)
 	}
 
 	return resp, nil

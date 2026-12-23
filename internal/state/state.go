@@ -236,7 +236,7 @@ func (s *Store) Load() (*State, error) {
 		// 但损坏的文件不能就地覆盖——它是唯一可能被手工救回的东西，
 		// 改名留存，下一次写入才不会把它抹掉。
 		quarantined := quarantine(path)
-		logger.Error("状态文件 %s 已损坏，已隔离为 %s，以空状态启动：%v", path, quarantined, errUnmarshal)
+		logger.Error("状态文件已损坏（已隔离=%t），以空状态启动：%T", quarantined != "", errUnmarshal)
 		s.cache = New()
 		return s.cache, nil
 	}
@@ -412,7 +412,7 @@ func (s *Store) flush() {
 	}
 	if errSave := s.saveLocked(); errSave != nil {
 		// 保留 dirty：下一次 Mutate 或 Flush 会再试一次。
-		logger.Error("保存状态失败：%v", errSave)
+		logger.Error("保存状态失败：%T", errSave)
 		return
 	}
 	s.dirty = false
@@ -478,7 +478,7 @@ func backup(path string) {
 		return
 	}
 	if errWrite := os.WriteFile(bak, raw, 0o600); errWrite != nil {
-		logger.Error("备份状态失败：%v", errWrite)
+		logger.Error("备份状态失败：%T", errWrite)
 	}
 }
 
@@ -486,7 +486,7 @@ func backup(path string) {
 func quarantine(path string) string {
 	target := fmt.Sprintf("%s.corrupt-%s", path, time.Now().Format("20060102-150405"))
 	if errRename := os.Rename(path, target); errRename != nil {
-		logger.Error("隔离损坏状态文件失败：%v", errRename)
+		logger.Error("隔离损坏状态文件失败：%T", errRename)
 		return ""
 	}
 	return target
