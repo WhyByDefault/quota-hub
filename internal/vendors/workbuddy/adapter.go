@@ -340,8 +340,7 @@ func (v *adapter) noteModelBlocked(cred *Credential, model string, err error) {
 		region = cred.Realm()
 	}
 	v.rt.markModelBlocked(region, model)
-	logger.Info("上游报告模型不可用（11102），%s 清单内隔离 %s，%s 后自动回归",
-		region, model, blockedModelTTL)
+	logger.Info("上游报告模型不可用（11102），%s 清单内隔离，%s 后自动回归", region, blockedModelTTL)
 }
 
 // ---- 额度与签到 ----
@@ -473,7 +472,9 @@ func (v *adapter) LoginPoll(ctx context.Context, state string) (*pluginapi.AuthL
 				Message: "正在等待用户在浏览器中完成授权...",
 			}, nil
 		}
-		return &pluginapi.AuthLoginPollResponse{Status: pluginapi.AuthLoginStatusError, Message: errToken.Error()}, nil
+		return &pluginapi.AuthLoginPollResponse{
+			Status: pluginapi.AuthLoginStatusError, Message: "WorkBuddy 上游登录请求失败，请重试",
+		}, nil
 	}
 	account, errAccount := FetchLoginAccount(ctx, session.Region, session.State, accessToken)
 	if errAccount != nil {

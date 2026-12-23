@@ -25,6 +25,11 @@ services:
     # 仅绑定宿主机回环地址，不对外暴露 8317。
     ports:
       - "127.0.0.1:8317:8317"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     tmpfs:
       # CPA 会把失败请求正文写入独立错误日志，将日志目录放到临时文件系统。
       - /CLIProxyAPI/logs:size=32m,mode=0700

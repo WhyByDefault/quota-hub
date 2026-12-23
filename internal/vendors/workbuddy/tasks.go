@@ -2686,28 +2686,27 @@ func (c *Client) DailyCheckin(cred *Credential) (*CheckinResult, error) {
 		case code == 10001 || code == 1001:
 			// 10001 不是「签到成功」专属码，但在这个端点上表示已领。
 			if core.ContainsAny(msg, []string{"失败"}) {
-				return nil, &core.Failure{Status: status, Code: fmt.Sprintf("%d", code), Msg: msg, Kind: core.FailureKindClient}
+				return nil, &core.Failure{Status: status, Code: fmt.Sprintf("%d", code), Msg: "WorkBuddy 上游签到失败", Kind: core.FailureKindClient}
 			}
-			return &CheckinResult{Already: true, Message: msg}, nil
+			return &CheckinResult{Already: true, Message: "今日已签到"}, nil
 		case code == 1002 || code == 1003:
 			// 1002 = 无资格，1003 = 活动结束：不是失败，也不是已签到。
-			return &CheckinResult{NotRecorded: true, Message: core.FirstNonEmpty(msg, "当前无领取资格")}, nil
+			return &CheckinResult{NotRecorded: true, Message: "当前无领取资格或活动已结束"}, nil
 		case code != 0:
 			return nil, Classify(status, string(raw))
 		}
 		// code == 0：仍要看文案——上游会用 code=0 + 「签到失败」表达没签成。
 		if core.ContainsAny(msg, []string{"失败"}) {
-			return nil, &core.Failure{Status: status, Code: "0", Msg: msg, Kind: core.FailureKindClient}
+			return nil, &core.Failure{Status: status, Code: "0", Msg: "WorkBuddy 上游签到失败", Kind: core.FailureKindClient}
 		}
 		if core.ContainsAny(msg, []string{"处理中", "请勿重复操作", "系统繁忙", "稍后再试"}) {
-			return &CheckinResult{NotRecorded: true, Message: msg}, nil
+			return &CheckinResult{NotRecorded: true, Message: "签到尚未完成，请稍后重试"}, nil
 		}
 		var payload struct {
-			Credit    int64  `json:"credit"`
-			Energy    int64  `json:"energy"`
-			Streak    int64  `json:"streak"`
-			StreakAlt int64  `json:"streak_days"`
-			Message   string `json:"message"`
+			Credit    int64 `json:"credit"`
+			Energy    int64 `json:"energy"`
+			Streak    int64 `json:"streak"`
+			StreakAlt int64 `json:"streak_days"`
 		}
 		// 领取已经成功：回执结构变了只丢明细（积分 / 连签），不能把一次
 		// 真实到账的签到报成失败，否则用户会重复点、历史里也记成 error。
@@ -2720,7 +2719,7 @@ func (c *Client) DailyCheckin(cred *Credential) (*CheckinResult, error) {
 			Credit:  payload.Credit,
 			Energy:  payload.Energy,
 			Streak:  core.FirstNonZero(payload.Streak, payload.StreakAlt),
-			Message: core.FirstNonEmpty(payload.Message, msg),
+			Message: "签到成功",
 		}, nil
 	}
 	if lastErr != nil {
@@ -2746,12 +2745,12 @@ func (c *Client) claimDailyCheckin(cred *Credential, url string) (status int, co
 
 	resp, errDo := c.shortClient().Do(req)
 	if errDo != nil {
-		return 0, 0, "", nil, nil, fmt.Errorf("checkin request: %w", errDo)
+		return 0, 0, "", nil, nil, transientError(errDo)
 	}
 	defer closeBody(resp.Body)
 	raw, errRead := io.ReadAll(io.LimitReader(resp.Body, apiBodyLimit))
 	if errRead != nil {
-		return resp.StatusCode, 0, "", nil, nil, fmt.Errorf("read checkin response: %w", errRead)
+		return resp.StatusCode, 0, "", nil, nil, transientError(errRead)
 	}
 	var envelope struct {
 		Code int64           `json:"code"`
@@ -2762,7 +2761,7 @@ func (c *Client) claimDailyCheckin(cred *Credential, url string) (status int, co
 		if resp.StatusCode >= 400 {
 			return resp.StatusCode, 0, "", nil, raw, enrichClassifyError(resp.StatusCode, string(raw), resp.Header)
 		}
-		return resp.StatusCode, 0, "", nil, raw, fmt.Errorf("decode checkin response: %w", errUnmarshal)
+		return resp.StatusCode, 0, "", nil, raw, fmt.Errorf("WorkBuddy 上游签到响应格式无效")
 	}
 	if resp.StatusCode >= 400 && envelope.Code == 0 {
 		return resp.StatusCode, 0, envelope.Msg, envelope.Data, raw, enrichClassifyError(resp.StatusCode, string(raw), resp.Header)

@@ -50,12 +50,16 @@ func ClassifyCredentialError(err error) error {
 	if errors.As(err, &upstream) {
 		message += " " + upstream.detail
 	}
+	var failure *core.Failure
+	errors.As(err, &failure)
 	lower := strings.ToLower(message)
 	if _, queued := QueueSignalFromError(err); queued {
 		return NewError("qoder_model_busy", "Qoder 上游模型排队中，请稍后重试", http.StatusServiceUnavailable)
 	}
 	switch {
 	case strings.Contains(message, "HTTP 401"), strings.Contains(message, "HTTP 403"),
+		upstream != nil && (upstream.Status == http.StatusUnauthorized || upstream.Status == http.StatusForbidden),
+		failure != nil && (failure.Status == http.StatusUnauthorized || failure.Status == http.StatusForbidden),
 		strings.Contains(lower, "unauthorized"), strings.Contains(lower, "forbidden"),
 		strings.Contains(lower, "invalid token"), strings.Contains(lower, "token expired"):
 		return NewError("qoder_credential_invalid", "Qoder 上游拒绝凭证", http.StatusUnauthorized)
@@ -165,6 +169,10 @@ func IsTransientTransport(err error) bool {
 	if err == nil {
 		return false
 	}
+	var upstream *UpstreamError
+	if errors.As(err, &upstream) && upstream.transportTransient {
+		return true
+	}
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
@@ -191,10 +199,13 @@ func IsTransientTransport(err error) bool {
 // UpstreamError 携带结构化上游错误：HTTP 状态 + 详情 + 分类后的
 // 错误类型与对客户端可读的中文消息。
 type UpstreamError struct {
-	Status  int    // 上游 HTTP 状态（流内业务错误为 0）
-	detail  string // 仅用于内部重试分类
-	ErrType string // content_policy_rejected / upstream_transient_error / upstream_model_busy / upstream_error
-	Message string // 对客户端公开的固定摘要
+	Status int // 上游 HTTP 状态（流内业务错误为 0）
+	// Detail 保留字段兼容性。生产构造器只填入对外摘要。
+	Detail             string
+	transportTransient bool
+	detail             string // 仅用于内部重试分类
+	ErrType            string // content_policy_rejected / upstream_transient_error / upstream_model_busy / upstream_error
+	Message            string // 对客户端公开的固定摘要
 	// Queue 是上游排队信号（仅 ErrTypeModelBusy 时非空），便于上层读 modelKey/等待时长。
 	Queue *QueueSignal
 }
@@ -282,7 +293,7 @@ func FriendlyUpstreamError(code int, detail string) (string, string) {
 // NewUpstreamError 按 HTTP 状态 + 详情构造结构化错误并完成友好映射。
 func NewUpstreamError(code int, detail string) *UpstreamError {
 	msg, et := FriendlyUpstreamError(code, detail)
-	err := &UpstreamError{Status: code, detail: detail, ErrType: et, Message: msg}
+	err := &UpstreamError{Status: code, Detail: msg, detail: detail, ErrType: et, Message: msg}
 	if et == ErrTypeModelBusy {
 		if signal, queued := ParseQueueSignal(detail); queued {
 			err.Queue = &signal
@@ -296,13 +307,14 @@ func NewUpstreamError(code int, detail string) *UpstreamError {
 func NewStreamBusinessError(detail string) *UpstreamError {
 	if signal, queued := ParseQueueSignal(detail); queued {
 		msg, et := FriendlyUpstreamError(503, detail)
-		return &UpstreamError{Status: 503, detail: detail, ErrType: et, Message: msg, Queue: &signal}
+		return &UpstreamError{Status: 503, Detail: msg, detail: detail, ErrType: et, Message: msg, Queue: &signal}
 	}
 	if IsContentPolicy(detail) {
 		msg, et := FriendlyUpstreamError(502, detail)
-		return &UpstreamError{Status: 502, detail: detail, ErrType: et, Message: msg}
+		return &UpstreamError{Status: 502, Detail: msg, detail: detail, ErrType: et, Message: msg}
 	}
-	return &UpstreamError{Status: 0, detail: detail, ErrType: ErrTypeUpstream, Message: "Qoder 上游返回业务错误"}
+	const message = "Qoder 上游返回业务错误"
+	return &UpstreamError{Status: 0, Detail: message, detail: detail, ErrType: ErrTypeUpstream, Message: message}
 }
 
 // WrapTransportError 传输层错误包装：瞬时类转成带友好消息的 UpstreamError，
@@ -312,7 +324,9 @@ func WrapTransportError(err error) error {
 		return nil
 	}
 	if IsTransientTransport(err) {
-		return NewUpstreamError(502, err.Error())
+		summarized := NewUpstreamError(http.StatusBadGateway, err.Error())
+		summarized.transportTransient = true
+		return summarized
 	}
 	return core.SummarizeTransportError(err)
 }

@@ -2,6 +2,7 @@ package qoder
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,10 +12,51 @@ import (
 	"testing"
 
 	"freetier2api-plugin/cpasdk/pluginabi"
+	"freetier2api-plugin/cpasdk/pluginapi"
+	"freetier2api-plugin/internal/auth"
 	"freetier2api-plugin/internal/core"
 	"freetier2api-plugin/internal/hostbridge"
 	"freetier2api-plugin/internal/logger"
 )
+
+func TestLoginLogsExcludeEmailAndAuthorizationParameters(t *testing.T) {
+	const email = "synthetic-qoder@example.invalid"
+	const nonce = "synthetic-qoder-user-authorization"
+	endpoints := GetEndpoints(RegionCN)
+	hostbridge.Configure(func(_, _ string, payload any) (json.RawMessage, error) {
+		raw, _ := json.Marshal(payload)
+		var request struct{ URL string }
+		if err := json.Unmarshal(raw, &request); err != nil {
+			return nil, err
+		}
+		body := `{}`
+		switch {
+		case strings.HasPrefix(request.URL, endpoints.PollEndpoint):
+			if !strings.Contains(request.URL, nonce) {
+				return nil, fmt.Errorf("授权轮询缺少合成参数")
+			}
+			body = `{"token":"dt-synthetic","refresh_token":"synthetic-refresh"}`
+		case request.URL == endpoints.UserinfoBase:
+			body = `{"userId":"synthetic-id","email":"` + email + `"}`
+		}
+		return json.Marshal(map[string]any{"status_code": 200, "body": []byte(body)})
+	})
+	t.Cleanup(func() { hostbridge.Configure(nil) })
+	logins := auth.NewSessionRegistry()
+	v := Instances(core.Env{Logins: logins})[0].(*adapter)
+	logins.Register(v.ID(), "fixture", loginFlowTTL, 0, &pendingLogin{region: RegionCN, nonce: nonce})
+	_, since := logger.Snapshot(0, 1)
+	result, err := v.LoginPoll(context.Background(), "fixture")
+	if err != nil || result.Status != pluginapi.AuthLoginStatusSuccess || !strings.Contains(string(result.Auth.StorageJSON), email) {
+		t.Fatal("合成登录应成功并保存邮箱")
+	}
+	entries, _ := logger.Snapshot(since, 200)
+	for _, entry := range entries {
+		if strings.Contains(entry.Message, email) || strings.Contains(entry.Message, nonce) {
+			t.Fatal("登录日志含邮箱或授权参数")
+		}
+	}
+}
 
 func TestCallQoderRedactsRequestLogsAndHTTPError(t *testing.T) {
 	const prompt = "synthetic-private-prompt"
@@ -23,11 +65,20 @@ func TestCallQoderRedactsRequestLogsAndHTTPError(t *testing.T) {
 	level := logger.CurrentLevel()
 	logger.SetLevel("debug")
 	t.Cleanup(func() { logger.SetLevel(level) })
-	called := false
-	hostbridge.Configure(func(_, method string, _ any) (json.RawMessage, error) {
+	var outbound struct {
+		Body    []byte
+		Headers http.Header
+	}
+	hostbridge.Configure(func(_, method string, payload any) (json.RawMessage, error) {
 		switch method {
 		case pluginabi.MethodHostHTTPDoStream:
-			called = true
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal(raw, &outbound); err != nil {
+				return nil, err
+			}
 			return json.RawMessage(`{"status_code":403,"stream_id":"synthetic-stream"}`), nil
 		case pluginabi.MethodHostHTTPStreamRead:
 			return json.Marshal(map[string]any{"payload": []byte(upstream), "done": true})
@@ -41,15 +92,33 @@ func TestCallQoderRedactsRequestLogsAndHTTPError(t *testing.T) {
 
 	bridge := &Bridge{
 		sess: &SessionContext{}, client: NewBearerClient(&SessionContext{}),
-		templateBase: map[string]interface{}{},
+		templateBase: map[string]interface{}{"model_config": map[string]interface{}{}},
 	}
 	_, since := logger.Snapshot(0, 1)
 	err := bridge.CallQoderWithOpts(context.Background(), "", []interface{}{
 		map[string]interface{}{"role": "user", "content": prompt},
-	}, "auto", []string{tool}, CallOpts{}, func(Delta) {})
+	}, "FIXTURE-MODEL", []string{tool}, CallOpts{}, func(Delta) {})
 	pluginErr, ok := core.ToPluginError(err).(*core.PluginError)
-	if !called || !ok || pluginErr.HTTPStatus != http.StatusForbidden || pluginErr.Retryable {
+	if len(outbound.Body) == 0 || !ok || pluginErr.HTTPStatus != http.StatusForbidden || pluginErr.Retryable {
 		t.Fatal("合成请求应到达宿主并保留 HTTP 403 错误分类")
+	}
+	if strings.Contains(string(outbound.Body), prompt) || strings.Contains(string(outbound.Body), tool) {
+		t.Fatal("宿主桥发送的正文应为编码形式")
+	}
+	// 在测试中还原传输编码，确认真实出站请求携带业务输入，日志脱敏不改写请求。
+	translated := make([]byte, len(outbound.Body))
+	for i, b := range outbound.Body {
+		if b >= 128 || c2s[b] < 0 {
+			t.Fatal("出站请求编码无效")
+		}
+		translated[i] = byte(c2s[b])
+	}
+	chunk := len(translated) / 3
+	std := string(translated[len(translated)-chunk:]) + string(translated[chunk:len(translated)-chunk]) + string(translated[:chunk])
+	plain, errDecode := base64.StdEncoding.DecodeString(std)
+	if errDecode != nil || !strings.Contains(string(plain), prompt) || !strings.Contains(string(plain), tool) ||
+		!strings.Contains(string(plain), `"key":"fixture-model"`) {
+		t.Fatal("完整出站请求必须保留提示词、工具与映射后的模型")
 	}
 	if strings.Contains(string(core.ErrorEnvelopeFromError(pluginErr)), upstream) {
 		t.Fatal("非流式错误信封泄露上游正文")

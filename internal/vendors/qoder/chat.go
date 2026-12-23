@@ -848,7 +848,7 @@ func (c *BearerClient) callGet(ctx context.Context, fullURL string) (map[string]
 	}
 	resp, err := hostbridge.Client(ctx, 15*time.Second).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, WrapTransportError(err)
 	}
 	defer resp.Body.Close()
 	data, errRead := readQoderResponseBody(resp.Body)
@@ -1041,7 +1041,7 @@ func ExchangeJobToken(ctx context.Context, token, machineId, machineToken, machi
 
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, strings.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("Qoder 票据请求地址无效")
 	}
 	req.Header.Set("cosy-machinetoken", machineToken)
 	req.Header.Set("cosy-machinetype", machineType)
@@ -1059,19 +1059,21 @@ func ExchangeJobToken(ctx context.Context, token, machineId, machineToken, machi
 
 	resp, err := hostbridge.Client(ctx, 15*time.Second).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, WrapTransportError(err)
 	}
 	defer resp.Body.Close()
 	data, errRead := readQoderResponseBody(resp.Body)
 	if errRead != nil {
-		return nil, fmt.Errorf("read qoder job token response: %w", errRead)
+		return nil, WrapTransportError(errRead)
 	}
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("HTTP %d at jobToken body=%s", resp.StatusCode, summarizeBody(data))
+		return nil, NewUpstreamError(resp.StatusCode, string(data))
 	}
 	var result map[string]interface{}
-	err = json.Unmarshal(data, &result)
-	return result, err
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, fmt.Errorf("Qoder 票据响应格式无效")
+	}
+	return result, nil
 }
 
 const (
@@ -1457,16 +1459,19 @@ func FetchUserInfoWithToken(ctx context.Context, token string, region Region) (m
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := hostbridge.Client(ctx, 15*time.Second).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, WrapTransportError(err)
 	}
 	defer resp.Body.Close()
 	var result map[string]interface{}
 	raw, errRead := readQoderResponseBody(resp.Body)
 	if errRead != nil {
-		return nil, fmt.Errorf("read qoder userinfo: %w", errRead)
+		return nil, WrapTransportError(errRead)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, NewUpstreamError(resp.StatusCode, string(raw))
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("Qoder 用户信息响应格式无效")
 	}
 	logger.Debug("用户信息响应已解析（%d 字节）", len(raw))
 	return result, nil
@@ -1513,7 +1518,7 @@ func NewBridge(ctx context.Context, pat string, region Region, templateBase map[
 	if strings.HasPrefix(deviceToken, "dt-") {
 		userInfo, err := FetchUserInfoWithToken(ctx, deviceToken, region)
 		if err != nil {
-			return nil, fmt.Errorf("fetch user info: %w", err)
+			return nil, err
 		}
 		name = StrVal(userInfo, "name")
 		id = ResolveOAuthUserID(userInfo)
@@ -1533,7 +1538,7 @@ func NewBridge(ctx context.Context, pat string, region Region, templateBase map[
 		seed := FingerprintSeed("", pat)
 		jt, err := ExchangeJobToken(ctx, pat, DeriveMachineID(seed), DeriveMachineToken(seed), DeriveMachineType(seed), GetEndpoints(region).JobTokenURL)
 		if err != nil {
-			return nil, fmt.Errorf("exchangeJobToken: %w", err)
+			return nil, err
 		}
 		name = StrVal(jt, "name")
 		id = StrVal(jt, "id")
@@ -2247,10 +2252,12 @@ func firstPositiveInt(current int, value interface{}) int {
 // QueueSignalError 是排队等待预算耗尽后的错误：等待一段时间后重试即可，
 // 与额度/凭证无关。
 func QueueSignalError(signal QueueSignal) *UpstreamError {
+	const message = "Qoder 上游模型仍在排队，请稍后重试"
 	return &UpstreamError{
 		Status:  http.StatusServiceUnavailable,
+		Detail:  message,
 		ErrType: ErrTypeModelBusy,
-		Message: "Qoder 上游模型仍在排队，请稍后重试",
+		Message: message,
 		Queue:   &signal,
 	}
 }

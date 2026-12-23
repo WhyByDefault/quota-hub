@@ -124,6 +124,9 @@ func TestStreamRedactsErrorFrames(t *testing.T) {
 	if !strings.Contains(frame, "gateway_hint") {
 		t.Fatalf("hint must be attached to the error frame: %s", frame)
 	}
+	if !strings.Contains(frame, `"code":"500"`) {
+		t.Fatal("流式错误应保留原数字业务码及字符串类型")
+	}
 }
 
 // TestStreamDropsUnknownFields 验证帧白名单（含 delta 内层）在流式路径生效。

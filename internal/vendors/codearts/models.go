@@ -60,14 +60,14 @@ func FetchBenefitModels(ctx context.Context, cred *Credential) ([]Model, error) 
 	client := hostbridge.Client(ctx, 20*time.Second)
 	resp, errDo := client.Do(req)
 	if errDo != nil {
-		return nil, fmt.Errorf("codearts benefit models failed: %w", errDo)
+		return nil, core.SummarizeTransportError(errDo)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if errRead != nil {
 		// 半截 body 不能当完整响应交给解析层：网络问题会被误报成业务错误。
-		return nil, fmt.Errorf("read benefit models response: %w", errRead)
+		return nil, core.SummarizeTransportError(errRead)
 	}
 	if resp.StatusCode >= 400 {
 		return nil, Classify(resp.StatusCode, string(body))
@@ -77,7 +77,7 @@ func FetchBenefitModels(ctx context.Context, cred *Credential) ([]Model, error) 
 		return nil, fmt.Errorf("decode benefit gateway config: %w", err)
 	}
 	if envelope.ErrorCode != "" && envelope.ErrorCode != "0000" {
-		return nil, fmt.Errorf("benefit gateway %s: %s", envelope.ErrorCode, envelope.ErrorMsg)
+		return nil, benefitEnvelopeFailure(envelope.ErrorCode, envelope.ErrorMsg)
 	}
 	var config struct {
 		Models []struct {
@@ -264,7 +264,7 @@ func fetchBuiltinCatalog(ctx context.Context, cred *Credential) ([]byte, error) 
 	client := hostbridge.Client(ctx, 15*time.Second)
 	resp, errDo := client.Do(req)
 	if errDo != nil {
-		return nil, errDo
+		return nil, core.SummarizeTransportError(errDo)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -274,7 +274,11 @@ func fetchBuiltinCatalog(ctx context.Context, cred *Credential) ([]byte, error) 
 			Msg:    fmt.Sprintf("builtin catalog status %d", resp.StatusCode),
 		}
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, errRead := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if errRead != nil {
+		return nil, core.SummarizeTransportError(errRead)
+	}
+	return body, nil
 }
 
 // modelsFromCatalog converts only the current upstream response; it never

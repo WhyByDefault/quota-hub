@@ -11,8 +11,27 @@ import (
 
 	"freetier2api-plugin/cpasdk/pluginabi"
 	"freetier2api-plugin/cpasdk/pluginapi"
+	"freetier2api-plugin/internal/core"
 	"freetier2api-plugin/internal/hostbridge"
 )
+
+func TestQuotaAndCampaignsRedactHTTPBody(t *testing.T) {
+	const marker = "synthetic-private-qoder-body"
+	endpoints := GetEndpoints(RegionCN)
+	installStubHost(t, &stubUpstream{responses: map[string]testhostResponse{
+		"GET " + endpoints.QuotaEndpoint:                          {status: 403, body: marker},
+		"GET " + endpoints.SashBase + "/sash/api/v1/me/campaigns": {status: 500, body: marker},
+	}})
+	_, err := httpGetBearerJSON(context.Background(), endpoints.QuotaEndpoint, "synthetic-token")
+	pluginErr, ok := core.ToPluginError(err).(*core.PluginError)
+	if !ok || pluginErr.HTTPStatus != http.StatusUnauthorized || strings.Contains(pluginErr.Message, marker) {
+		t.Fatal("额度响应应保留凭证状态并移除正文")
+	}
+	result := campaignsCheckin(context.Background(), RegionCN, "synthetic-token", MachineIdentity{}, &CheckinResult{})
+	if !result.NotRecorded || strings.Contains(result.Message, marker) || !strings.Contains(result.Message, "500") {
+		t.Fatal("活动错误应保留 HTTP 状态且移除正文")
+	}
+}
 
 // Qoder 签到的行为测试。
 //

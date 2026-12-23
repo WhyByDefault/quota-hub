@@ -1,9 +1,16 @@
 package workbuddy
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
+	"freetier2api-plugin/cpasdk/pluginapi"
+	"freetier2api-plugin/internal/auth"
 	"freetier2api-plugin/internal/core"
+	"freetier2api-plugin/internal/hostbridge"
 )
 
 // 本文件测试登录的待授权判定。
@@ -21,10 +28,8 @@ func TestIsLoginPendingRecognizesUpstreamCode(t *testing.T) {
 	}{
 		{"upstream 11217 login ing", &core.Failure{
 			Kind: core.FailureKindClient, Status: 200,
-			Msg: `11217 11217:login ing... {"code":11217,"msg":"11217:login ing..."}`,
+			Code: loginPendingCode,
 		}, true},
-		{"plain pending wording", &core.Failure{Kind: core.FailureKindClient, Status: 200, Msg: "authorization pending"}, true},
-		{"waiting wording", &core.Failure{Kind: core.FailureKindClient, Status: 200, Msg: "waiting for user"}, true},
 		{"not found means not yet authorized", &core.Failure{Kind: core.FailureKindNotFound, Status: 404, Msg: "not found"}, true},
 		// 真失败不能被当成待授权，否则会一直轮询到超时。
 		{"invalid state is fatal", &core.Failure{Kind: core.FailureKindClient, Status: 400, Msg: "invalid state"}, false},
@@ -36,5 +41,65 @@ func TestIsLoginPendingRecognizesUpstreamCode(t *testing.T) {
 				t.Fatalf("IsLoginPending = %v, want %v", got, testCase.want)
 			}
 		})
+	}
+}
+
+func TestLoginPollRedactsUpstreamResponse(t *testing.T) {
+	const marker = "synthetic-private-login"
+	for _, tc := range []struct {
+		code    int
+		message string
+		want    pluginapi.AuthLoginStatus
+	}{
+		{11217, marker, pluginapi.AuthLoginStatusPending},
+		{40100, "login ing " + marker, pluginapi.AuthLoginStatusPending},
+		{40100, marker, pluginapi.AuthLoginStatusError},
+	} {
+		t.Run(tc.message+fmt.Sprint(tc.code), func(t *testing.T) {
+			body := fmt.Sprintf(`{"code":%d,"msg":%q}`, tc.code, tc.message)
+			hostbridge.Configure(func(_, _ string, _ any) (json.RawMessage, error) {
+				return json.Marshal(map[string]any{"status_code": 200, "body": []byte(body)})
+			})
+			t.Cleanup(func() { hostbridge.Configure(nil) })
+			logins := auth.NewSessionRegistry()
+			StoreLoginSession(logins, "fixture", &PendingLogin{Region: RegionCN, State: marker})
+			v := Instances(core.Env{Logins: logins})[0].(*adapter)
+			got, err := v.LoginPoll(context.Background(), "fixture")
+			if err != nil || got.Status != tc.want || strings.Contains(got.Message, marker) {
+				t.Fatal("轮询状态应保留，消息仅返回摘要")
+			}
+		})
+	}
+}
+
+func TestDailyCheckinRedactsUpstreamResponse(t *testing.T) {
+	const marker = "synthetic-private-checkin"
+	for _, tc := range []struct {
+		body                            string
+		already, notRecorded, wantError bool
+	}{
+		{`{"code":10001,"msg":"` + marker + `"}`, true, false, false},
+		{`{"code":1002,"msg":"` + marker + `"}`, false, true, false},
+		{`{"code":0,"msg":"失败 ` + marker + `"}`, false, false, true},
+		{`{"code":0,"msg":"` + marker + `","data":{"message":"` + marker + `","credit":5}}`, false, false, false},
+	} {
+		hostbridge.Configure(func(_, _ string, payload any) (json.RawMessage, error) {
+			raw, _ := json.Marshal(payload)
+			if strings.Contains(string(raw), checkinActivityStatusPath) {
+				return json.Marshal(map[string]any{"status_code": 404, "body": []byte(marker)})
+			}
+			return json.Marshal(map[string]any{"status_code": 200, "body": []byte(tc.body)})
+		})
+		t.Cleanup(func() { hostbridge.Configure(nil) })
+		v := Instances(core.Env{})[0].(*adapter)
+		got, err := v.client(context.Background()).DailyCheckin(&Credential{Domain: DefaultDomainFor(RegionCN)})
+		if tc.wantError {
+			if err == nil || strings.Contains(err.Error(), marker) {
+				t.Fatal("签到失败应只返回固定摘要")
+			}
+		} else if err != nil || got.Already != tc.already || got.NotRecorded != tc.notRecorded ||
+			strings.Contains(got.Message, marker) {
+			t.Fatalf("签到结果状态或摘要不正确：%+v %v", got, err)
+		}
 	}
 }

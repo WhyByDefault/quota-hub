@@ -52,12 +52,16 @@ func TestErrorFromPayloadIgnoresNormalFrames(t *testing.T) {
 
 // TestClassifyHTTPEnvelopeRedactsTrace 验证 HTTP 错误体同样按信封解析。
 func TestClassifyHTTPEnvelopeRedactsTrace(t *testing.T) {
-	failure := Classify(http.StatusForbidden, streamErrorFrame)
-	if failure.Kind != core.FailureKindCredential {
-		t.Fatalf("kind = %s, want credential（HTTP 403 的处置沿用原规则）", failure.Kind)
-	}
-	if strings.Contains(failure.Error(), "req-fixture-0001") {
-		t.Fatal("HTTP 错误泄露 requestId")
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		failure := Classify(status, streamErrorFrame)
+		public := dialogueFailure(failure)
+		if failure.Kind != core.FailureKindCredential || public.HTTPStatus() != status ||
+			public.Retryable() || public.Msg != benefitHint {
+			t.Fatalf("HTTP %d 的福利错误须保留凭证分类及固定提示", status)
+		}
+		if strings.Contains(failure.Error(), "req-fixture-0001") {
+			t.Fatal("HTTP 错误泄露 requestId")
+		}
 	}
 }
 

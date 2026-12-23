@@ -16,6 +16,46 @@ import (
 	"freetier2api-plugin/internal/hostbridge"
 )
 
+func TestBenefitAndSnapErrorsRedactUpstreamDetails(t *testing.T) {
+	const marker = "synthetic-private-codearts"
+	cred := &Credential{}
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   string
+	}{
+		{http.StatusBadRequest, `{"error_code":"APIG.0602","error_msg":"` + marker + `"}`, "已过期"},
+		{http.StatusOK, `{"error_code":"4006","error_msg":"` + marker + `"}`, "福利名额已用完"},
+		{http.StatusOK, `{"error_code":"` + marker + `","error_msg":"` + marker + `"}`, "福利操作失败"},
+	} {
+		hostbridge.Configure(func(_, _ string, _ any) (json.RawMessage, error) {
+			return json.Marshal(map[string]any{"status_code": tc.status, "body": []byte(tc.body)})
+		})
+		_, err := claimBenefitToken(context.Background(), cred)
+		if err == nil || strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), tc.want) {
+			t.Fatal("福利领取应保留固定分类提示")
+		}
+	}
+	t.Cleanup(func() { hostbridge.Configure(nil) })
+	ctx := context.Background()
+	hostbridge.Configure(func(_, _ string, _ any) (json.RawMessage, error) {
+		return nil, errors.New(marker)
+	})
+	_, err := signedSnapJSON(ctx, http.MethodGet, "https://synthetic.invalid/?secret="+marker, cred, nil)
+	pluginErr, ok := core.ToPluginError(err).(*core.PluginError)
+	if !ok || pluginErr.HTTPStatus != http.StatusBadGateway || !pluginErr.Retryable ||
+		strings.Contains(pluginErr.Message, marker) {
+		t.Fatal("Snap 传输错误应保留可重试语义并移除 URL")
+	}
+	hostbridge.Configure(func(_, _ string, _ any) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{"status_code": 200, "body": []byte(`{"code":42,"message":"` + marker + `"}`)})
+	})
+	_, err = signedSnapJSON(ctx, http.MethodGet, "https://synthetic.invalid", cred, nil)
+	if err == nil || strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "42") {
+		t.Fatal("Snap 业务错误应保留业务码并移除文案")
+	}
+}
+
 // 使用宿主 HTTP 桥桩验证完整签到链路，不访问真实账号或领取真实权益。
 func TestCheckinClaimsBenefitsIndependentlyOfCredits(t *testing.T) {
 	available := fmt.Sprintf(`{"code":0,"data":{"items":[{"type":%q,"campaignId":1,"claimable":true,"amount":100}]}}`, OpsDailyLoginType)
@@ -50,13 +90,13 @@ func TestCheckinClaimsBenefitsIndependentlyOfCredits(t *testing.T) {
 		{
 			name: "积分查询失败不阻断福利领取", activity: `{"code":7,"message":"credit campaign unavailable"}`,
 			wantBenefit: true, wantError: true,
-			wantMessages: []string{"credit campaign unavailable", "领取当日免费福利 Token"},
+			wantMessages: []string{"活动列表查询失败", "业务码 7", "领取当日免费福利 Token"},
 		},
 		{
 			name: "积分领取失败不阻断福利领取", activity: available,
 			creditClaim:    `{"code":7,"message":"credit claim rejected"}`,
 			wantCreditCall: true, wantBenefit: true, wantError: true,
-			wantMessages: []string{"credit claim rejected", "领取当日免费福利 Token"},
+			wantMessages: []string{"积分签到失败", "业务码 7", "领取当日免费福利 Token"},
 		},
 		{
 			name: "福利未开放保留积分签到", activity: available, gateway: `{"enabled":false}`,
@@ -79,12 +119,12 @@ func TestCheckinClaimsBenefitsIndependentlyOfCredits(t *testing.T) {
 		},
 		{
 			name: "领取空响应不得误报成功", activity: already, benefitClaim: `{}`,
-			wantBenefit: true, wantError: true, wantMessages: []string{"missing result"},
+			wantBenefit: true, wantError: true, wantMessages: []string{"响应缺少结果"},
 		},
 		{
 			name: "两条权益都失败保留两份原因", activity: `{"code":7,"message":"credit unavailable"}`,
 			benefitClaim: `{"error_code":"4006","error_msg":"4006"}`,
-			wantBenefit:  true, wantError: true, wantMessages: []string{"credit unavailable", "今日福利名额已用完"},
+			wantBenefit:  true, wantError: true, wantMessages: []string{"活动列表查询失败", "今日福利名额已用完"},
 		},
 		{
 			name: "Token账户仍可领取福利", account: `{"code":0,"data":{"package":{"is_token_package":true}}}`,
@@ -97,7 +137,7 @@ func TestCheckinClaimsBenefitsIndependentlyOfCredits(t *testing.T) {
 		{
 			name: "账户查询和福利都失败保留两份原因", account: `{"code":7,"message":"account info unavailable"}`,
 			benefitClaim: `{"error_code":"4006","error_msg":"4006"}`,
-			wantBenefit:  true, wantError: true, wantMessages: []string{"account info unavailable", "今日福利名额已用完"},
+			wantBenefit:  true, wantError: true, wantMessages: []string{"账户信息查询失败", "今日福利名额已用完"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -168,6 +208,11 @@ func TestCheckinClaimsBenefitsIndependentlyOfCredits(t *testing.T) {
 			for _, want := range tc.wantMessages {
 				if !strings.Contains(message, want) {
 					t.Errorf("message %q missing %q", message, want)
+				}
+			}
+			for _, upstream := range []string{"credit campaign unavailable", "credit claim rejected", "credit unavailable", "account info unavailable"} {
+				if strings.Contains(message, upstream) {
+					t.Fatal("签到结果不得包含上游文案")
 				}
 			}
 			for url, want := range map[string]bool{SnapEngineApiHost + EpOpsClaim: tc.wantCreditCall, BenefitHost + EpBenefitClaim: tc.wantBenefit} {

@@ -171,34 +171,45 @@ func doLoginRequest(req *http.Request) (json.RawMessage, error) {
 	client := hostbridge.Client(req.Context(), loginHTTPTimeout)
 	resp, errDo := client.Do(req)
 	if errDo != nil {
-		return nil, fmt.Errorf("login request: %w", errDo)
+		return nil, core.SummarizeTransportError(errDo)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if errRead != nil {
-		return nil, fmt.Errorf("read login response: %w", errRead)
-	}
-	if resp.StatusCode >= 400 {
-		return nil, enrichClassifyError(resp.StatusCode, string(body), resp.Header)
+		return nil, core.SummarizeTransportError(errRead)
 	}
 	var envelope struct {
 		Code int             `json:"code"`
 		Msg  string          `json:"msg"`
 		Data json.RawMessage `json:"data"`
 	}
-	if errUnmarshal := json.Unmarshal(body, &envelope); errUnmarshal != nil {
+	errUnmarshal := json.Unmarshal(body, &envelope)
+	code := strconv.Itoa(envelope.Code)
+	pending := code == loginPendingCode || hasLoginPendingMessage(envelope.Msg)
+	if resp.StatusCode >= 400 {
+		failure := enrichClassifyError(resp.StatusCode, string(body), resp.Header)
+		if pending {
+			failure.Code = loginPendingCode
+		}
+		return nil, failure
+	}
+	if errUnmarshal != nil {
 		// 部分登录接口直接返回裸对象（没有信封）。
 		return body, nil
 	}
 	if envelope.Code != 0 {
+		if pending {
+			code = loginPendingCode
+		}
 		// 关键：**不能**把所有非 0 业务码都当成失败。
 		// 上游用 11217 + "login ing..." 表示「授权尚未完成」，这是轮询期间的
 		// 正常状态；当成失败会让用户看到"授权失败"而实际上只差一步。
 		return nil, &core.Failure{
 			Kind:   core.FailureKindClient,
 			Status: resp.StatusCode,
-			Msg:    fmt.Sprintf("%s %s", strconv.Itoa(envelope.Code), strings.TrimSpace(envelope.Msg)),
+			Code:   code,
+			Msg:    "WorkBuddy 上游登录请求失败",
 		}
 	}
 	if len(envelope.Data) > 0 && string(envelope.Data) != "null" {
@@ -233,15 +244,12 @@ func IsLoginPending(err error) bool {
 	if !errors.As(err, &upstreamErr) {
 		return false
 	}
-	if upstreamErr.Status == http.StatusNotFound {
-		return true
-	}
-	message := strings.ToLower(upstreamErr.Msg)
-	// 11217 是上游「登录进行中」的业务码；"login ing" 是它的固定文案。
-	// 二者都表示用户还没在浏览器里完成授权，应继续轮询而不是报失败。
-	if strings.Contains(message, loginPendingCode) {
-		return true
-	}
+	return upstreamErr.Status == http.StatusNotFound || upstreamErr.Code == loginPendingCode
+}
+
+// hasLoginPendingMessage 在生成公开摘要前识别上游的待授权提示。
+func hasLoginPendingMessage(message string) bool {
+	message = strings.ToLower(message)
 	for _, marker := range []string{"login ing", "pending", "not authorized", "waiting", "authorizing"} {
 		if strings.Contains(message, marker) {
 			return true

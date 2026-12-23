@@ -1,7 +1,7 @@
 package tests
 
 // 本文件覆盖 issue #58 里 CodeArts 的两类回归：
-//   - 上游用 HTTP 200 的 data: 帧（或 200 包体）返回业务错误，必须被识别并保留原文；
+//   - 上游用 HTTP 200 的 data: 帧或包体返回业务错误，须保留分类并输出固定摘要。
 //   - 控制台模型清单（model.static / 刷新目录）与 /v1/models（model.for_auth）同源。
 
 import (

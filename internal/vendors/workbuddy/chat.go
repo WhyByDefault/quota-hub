@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -157,14 +158,14 @@ type apiEnvelope struct {
 func (c *Client) doJSON(req *http.Request) (json.RawMessage, error) {
 	resp, errDo := c.shortClient().Do(req)
 	if errDo != nil {
-		return nil, fmt.Errorf("request %s: %w", req.URL.Path, errDo)
+		return nil, core.SummarizeTransportError(errDo)
 	}
 	defer closeBody(resp.Body)
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, apiBodyLimit))
 	if errRead != nil {
 		// 半截 body 不进 Classify：网络问题不该被当成账号问题罚号。
-		return nil, fmt.Errorf("read %s response: %w", req.URL.Path, errRead)
+		return nil, core.SummarizeTransportError(errRead)
 	}
 	return unwrapEnvelope(resp.StatusCode, string(body), resp.Header)
 }
@@ -173,13 +174,13 @@ func (c *Client) doJSON(req *http.Request) (json.RawMessage, error) {
 func (c *Client) doJSONWithLimit(req *http.Request, limit int64) (json.RawMessage, error) {
 	resp, errDo := c.shortClient().Do(req)
 	if errDo != nil {
-		return nil, fmt.Errorf("request %s: %w", req.URL.Path, errDo)
+		return nil, core.SummarizeTransportError(errDo)
 	}
 	defer closeBody(resp.Body)
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if errRead != nil {
-		return nil, fmt.Errorf("read %s response: %w", req.URL.Path, errRead)
+		return nil, core.SummarizeTransportError(errRead)
 	}
 	return unwrapEnvelope(resp.StatusCode, string(body), resp.Header)
 }
@@ -1218,13 +1219,27 @@ func isErrorFrame(payload string) bool {
 }
 
 func summarizeErrorFrame(payload string, hint func(code string) string) []byte {
-	errorField := map[string]string{"message": "WorkBuddy 上游返回流式错误", "type": "upstream_error"}
-	if hint != nil {
-		var frame struct {
-			Error struct{ Code string }
+	errorField := map[string]any{"message": "WorkBuddy 上游返回流式错误", "type": "upstream_error"}
+	var frame struct {
+		Error struct{ Code json.RawMessage }
+	}
+	if json.Unmarshal([]byte(payload), &frame) == nil {
+		var code string
+		if json.Unmarshal(frame.Error.Code, &code) != nil {
+			code = string(frame.Error.Code)
 		}
-		if json.Unmarshal([]byte(payload), &frame) == nil {
-			if text := strings.TrimSpace(hint(frame.Error.Code)); text != "" {
+		// 只保留短数字业务码及已知的字符串分类，保留原有 JSON 类型。
+		if _, err := strconv.ParseInt(code, 10, 32); err == nil && len(code) <= 6 {
+			errorField["code"] = frame.Error.Code
+		} else {
+			switch code {
+			case "rate_limit_exceeded", "insufficient_quota", "quota_exceeded", "insufficient_credit",
+				"model_not_found", "model_blocked", "invalid_request_error", "server_error":
+				errorField["code"] = code
+			}
+		}
+		if hint != nil {
+			if text := strings.TrimSpace(hint(code)); text != "" {
 				errorField["gateway_hint"] = text
 			}
 		}

@@ -1,13 +1,33 @@
 package qoder
 
 import (
+	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"freetier2api-plugin/internal/core"
 )
+
+func TestWrapTransportErrorPreservesRetryClassification(t *testing.T) {
+	const marker = "synthetic-private-query"
+	for _, tc := range []struct {
+		reason string
+		retry  bool
+	}{
+		{"connection reset", true},
+		{"unsupported protocol scheme", false},
+	} {
+		err := WrapTransportError(&url.Error{Op: "Get", URL: "https://fixture.invalid/?secret=" + marker, Err: errors.New(tc.reason)})
+		credentialErr := ClassifyCredentialError(err).(*core.Failure)
+		if isRetryableStreamError(err) != tc.retry || credentialErr.Retryable() != tc.retry ||
+			strings.Contains(err.Error(), marker) || strings.Contains(credentialErr.Error(), marker) {
+			t.Fatal("传输错误应保留瞬时分类，公开摘要不得包含 URL")
+		}
+	}
+}
 
 // TestUpstreamErrorQueueMapsTo503 锁住排队错误的对外契约。
 //
