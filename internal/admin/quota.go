@@ -72,7 +72,8 @@ type quotaResult struct {
 	// StaleReason 是本次刷新失败的原因（Stale 为 true 时才有）。
 	StaleReason string `json:"stale_reason,omitempty"`
 	// FetchedAt 是这份读数的实际获取时间（RFC3339）。
-	FetchedAt string `json:"fetched_at,omitempty"`
+	FetchedAt   string `json:"fetched_at,omitempty"`
+	observation state.QuotaSample
 }
 
 // claimNote 给「有领取状态但没有额度明细」的账号补一句说明。
@@ -249,19 +250,24 @@ func (s *Service) runQuotaBatch(done chan struct{}, jobs []quotaJob) {
 		result.OK = true
 		result.Stale = false
 		result.StaleReason = ""
-		result.FetchedAt = time.Now().Format(time.RFC3339)
+		observedAt := time.Now()
+		result.FetchedAt = observedAt.Format(time.RFC3339)
 		result.Summary = accountpkg.Summary(quota)
-		totals := accountpkg.Totals(quota)
+		totals, observation := accountpkg.ObserveQuota(quota, observedAt)
+		result.observation = observation
 		result.Remain, result.Total, result.Unlimited = totals.Remaining, totals.Total, totals.Unlimited
 		result.HasTotal = totals.HasTotal
 		result.Metrics = quota.Summary
 		return outcome
 	})
 
-	// 领取状态跟着额度一起刷新，但**批末才落盘**：Mutate 每次都会写一遍
-	// state.json，逐账号写等于把一次「查询额度」放大成 N 次磁盘写。
+	// 额度历史和领取状态在批末一起提交，复用 Store 的合并落盘窗口。
 	claims := map[string]state.ClaimRecord{}
+	var samples []quotaResult
 	for _, outcome := range outcomes {
+		if !outcome.result.Stale && !outcome.result.observation.ObservedAt.IsZero() {
+			samples = append(samples, outcome.result)
+		}
 		if outcome.claim != nil {
 			claims[outcome.result.UID] = state.ClaimRecord{
 				ClaimStatus: *outcome.claim,
@@ -270,8 +276,11 @@ func (s *Service) runQuotaBatch(done chan struct{}, jobs []quotaJob) {
 			}
 		}
 	}
-	if len(claims) > 0 {
+	if len(claims) > 0 || len(samples) > 0 {
 		s.deps.MutateState(func(current *state.State) {
+			for _, sample := range samples {
+				current.RecordQuota(sample.VendorID, core.FirstNonEmpty(sample.UID, sample.AuthID), sample.observation)
+			}
 			for uid, record := range claims {
 				// 瞬时限流/5xx 不该把「上次成功状态」顶掉：ZCode 领取状态检查
 				// 撞上上游 429 时，一次限流会把「已领取」改写成 error，按钮误

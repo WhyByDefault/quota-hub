@@ -22,6 +22,7 @@ import (
 	"freetier2api-plugin/internal/core"
 	"freetier2api-plugin/internal/hostbridge"
 	"freetier2api-plugin/internal/logger"
+	"freetier2api-plugin/internal/state"
 	"freetier2api-plugin/internal/tasks"
 )
 
@@ -54,6 +55,7 @@ type preparedExecution struct {
 	model      string
 	// modelAliased 报告请求命中了别名：出站前需要把请求体里的模型名一并还原。
 	modelAliased bool
+	alias        string
 }
 
 // executeRequest 把宿主的执行请求转成供应商无关的形态。
@@ -84,6 +86,7 @@ func (a *App) handleExecutorExecute(request []byte) ([]byte, error) {
 	defer cancel()
 
 	response, errExecute := prepared.vendor.Execute(ctx, prepared.credential, prepared.executeRequest())
+	a.admin.RecordAliasExecution(prepared.alias, prepared.vendor.ID(), errExecute)
 	if errExecute != nil {
 		return nil, core.ToPluginError(errExecute)
 	}
@@ -265,6 +268,10 @@ func (a *App) runStreamExecution(streamCtx context.Context, cancelStream context
 		cancelStream: cancelStream,
 	}
 	errForward := prepared.vendor.ExecuteStream(ctx, prepared.credential, prepared.executeRequest(), sink)
+	// 宿主侧取消的流没有完整的供应商执行结果。
+	if streamCtx.Err() == nil {
+		a.admin.RecordAliasExecution(prepared.alias, prepared.vendor.ID(), errForward)
+	}
 	// 下游主动断开会取消上下文，那不是错误，不该发错误帧给客户端。
 	if errForward != nil && streamCtx.Err() == nil {
 		closeStreamWithError(callbackID, streamID, errForward)
@@ -397,7 +404,7 @@ func (a *App) prepareExecution(request []byte) (preparedExecution, error) {
 
 	// 客户端请求的是别名时还原成上游官方 ID：禁用校验与出站都用官方 ID，
 	// 因此还原必须发生在两者之前。
-	prepared.model = a.resolveOutboundModel(vendor.ID(), bareModel)
+	prepared.model, prepared.alias = a.models.ResolveExecutionModel(vendor.ID(), bareModel)
 	prepared.modelAliased = prepared.model != bareModel
 
 	// 检查模型是否已被插件配置禁用（禁用键是 vendor:model，跨供应商互不影响）。
@@ -626,6 +633,12 @@ func (a *App) handleQuotaFetch(request []byte) ([]byte, error) {
 		// 「失败保留上次读数」只在插件自己的控制台里做（admin 侧有 Stale
 		// 字段，见 internal/admin/quota.go）。
 		return nil, core.ToPluginError(errQuota)
+	}
+	_, sample := auth.ObserveQuota(response, a.now())
+	if !sample.ObservedAt.IsZero() && credential.FileIDValue() != "" {
+		a.MutateState(func(current *state.State) {
+			current.RecordQuota(vendor.ID(), credential.FileIDValue(), sample)
+		})
 	}
 	return core.OKEnvelope(response)
 }
