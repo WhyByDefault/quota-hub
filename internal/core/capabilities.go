@@ -11,7 +11,6 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"math"
 	"net/http"
 	"strconv"
@@ -210,7 +209,7 @@ type CreditsProvider interface {
 }
 
 // FormatRate 把上游各种原始倍率串（如 "x0.71 credits"、"x0.05"、"0.5"）
-// 归一化为统一的始终保留两位小数的 "0.50X" 样式；非数值文案（如 "免费"、"订阅"）原样保留；
+// 归一化为至少保留两位小数的 "0.50X" 样式；非数值文案（如 "免费"、"订阅"）原样保留；
 // 负数与 NaN/Inf 视为「未知」返回空串（上游常用它们表示缺数据）。
 func FormatRate(raw string) string {
 	s := strings.TrimSpace(raw)
@@ -229,7 +228,16 @@ func FormatRate(raw string) string {
 		if math.IsNaN(num) || math.IsInf(num, 0) || num < 0 {
 			return ""
 		}
-		return fmt.Sprintf("%.2fX", num)
+		// 目录同时用于成本排序，不能把微小正倍率舍入成免费或合并相邻档位。
+		rate := strconv.FormatFloat(num, 'f', -1, 64)
+		switch _, fraction, _ := strings.Cut(rate, "."); len(fraction) {
+		case 0:
+			return rate + ".00X"
+		case 1:
+			return rate + "0X"
+		default:
+			return rate + "X"
+		}
 	}
 	return s
 }

@@ -50,6 +50,8 @@ plugins:
       enabled: true
       priority: 1
       enabled_realms: "cn,global"
+      cost_priority_routing: true
+      image_aware_routing: true
       state_dir: "/data/freetier"
       log_level: "info"
       log_to_host: true

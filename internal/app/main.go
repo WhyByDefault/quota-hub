@@ -41,7 +41,11 @@ type registration struct {
 }
 
 type registrationCapabilities struct {
-	ResponseBeforeTranslator bool `json:"response_before_translator"`
+	ResponseBeforeTranslator        bool `json:"response_before_translator"`
+	Scheduler                       bool `json:"scheduler"`
+	SchedulerAcrossPriorities       bool `json:"scheduler_across_priorities"`
+	RequestInterceptor              bool `json:"request_interceptor"`
+	RequestInterceptorOmitBodyAfter bool `json:"request_interceptor_omit_body_after"`
 
 	ModelProvider      bool   `json:"model_provider"`
 	AuthProvider       bool   `json:"auth_provider"`
@@ -101,6 +105,12 @@ func (a *App) HandleMethod(method string, request []byte) ([]byte, error) {
 		return a.handleExecutorCountTokens(request)
 	case pluginabi.MethodExecutorHTTPRequest:
 		return a.handleExecutorHTTPRequest(request)
+	case pluginabi.MethodSchedulerPick:
+		return a.handleSchedulerPick(request)
+	case pluginabi.MethodRequestInterceptBefore:
+		return a.handleRoutingBeforeAuth(request)
+	case pluginabi.MethodRequestInterceptAfter:
+		return a.handleRoutingAfterAuth(request)
 	case pluginabi.MethodResponseNormalizeBefore:
 		return a.handleResponseNormalizeBefore(request)
 
@@ -227,6 +237,7 @@ func configYAMLFrom(raw []byte) []byte {
 
 // Registration 构造注册响应。
 func (a *App) Registration() registration {
+	cfg := a.Config()
 	return registration{
 		SchemaVersion: negotiatedSchemaVersion(a.hostSchema.Load()),
 		Metadata: pluginapi.Metadata{
@@ -236,7 +247,11 @@ func (a *App) Registration() registration {
 			GitHubRepository: pluginRepository,
 		},
 		Capabilities: registrationCapabilities{
-			ResponseBeforeTranslator: true,
+			ResponseBeforeTranslator:        true,
+			Scheduler:                       cfg.CostPriorityRouting || cfg.ImageAwareRouting,
+			SchedulerAcrossPriorities:       cfg.CostPriorityRouting || cfg.ImageAwareRouting,
+			RequestInterceptor:              cfg.ImageAwareRouting,
+			RequestInterceptorOmitBodyAfter: cfg.ImageAwareRouting,
 
 			ModelProvider: true,
 			AuthProvider:  true,

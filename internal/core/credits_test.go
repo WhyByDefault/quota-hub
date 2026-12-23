@@ -8,14 +8,17 @@ import "testing"
 // 真实倍率。0 必须保留 —— 它表示限免，是合法值。
 func TestFormatRateTreatsPlaceholdersAsUnknown(t *testing.T) {
 	cases := map[string]string{
-		"x0.94 credits": "0.94X",
-		"0":             "0.00X",
-		"x0.05":         "0.05X",
-		"免费":            "免费",
-		"-1":            "",
-		"NaN":           "",
-		"-Inf":          "",
-		"":              "",
+		"x0.004 credits": "0.004X",
+		"0.111":          "0.111X",
+		"0.114":          "0.114X",
+		"x0.94 credits":  "0.94X",
+		"0":              "0.00X",
+		"x0.05":          "0.05X",
+		"免费":             "免费",
+		"-1":             "",
+		"NaN":            "",
+		"-Inf":           "",
+		"":               "",
 	}
 	for raw, want := range cases {
 		if got := FormatRate(raw); got != want {

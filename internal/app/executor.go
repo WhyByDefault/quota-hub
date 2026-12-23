@@ -409,9 +409,27 @@ func (a *App) prepareExecution(request []byte) (preparedExecution, error) {
 	}
 
 	// 供应商所在的区域被配置关闭时直接拒绝（而不是让请求打到错误的上游域名）。
-	if !core.RealmEnabled(a.Config().EnabledRealms, vendor.Region()) {
+	cfg := a.Config()
+	if !core.RealmEnabled(cfg.EnabledRealms, vendor.Region()) {
 		return prepared, core.NewPluginError("vendor_disabled",
 			fmt.Sprintf("vendor %s is disabled by plugin configuration", vendor.ID()), http.StatusBadRequest)
+	}
+	prepared.rpc.Headers.Del(routingImageHeader)
+	if cfg.CostPriorityRouting || cfg.ImageAwareRouting {
+		credits, supportsImages, _ := a.models.RoutingMetadata(vendor.ID(), prepared.model)
+		// 出站前再核对一次，覆盖绕过宿主调度器的调用及选中后的能力变化。
+		if cfg.ImageAwareRouting && !supportsImages &&
+			(hasImageInput(prepared.rpc.Payload) || hasImageInput(prepared.rpc.OriginalRequest)) {
+			return prepared, core.NewPluginError(imageUnavailableCode, imageUnavailableMessage, http.StatusBadRequest)
+		}
+		switch cost := routingCost(credits); cost {
+		case freeRouteCost:
+			logger.Debug("执行路由命中：渠道=%s 倍率=0.00X", vendor.ID())
+		case unknownRouteCost:
+			logger.Debug("执行路由命中：渠道=%s 倍率=未知", vendor.ID())
+		default:
+			logger.Debug("执行路由命中：渠道=%s 倍率=%gX", vendor.ID(), cost)
+		}
 	}
 	return prepared, nil
 }

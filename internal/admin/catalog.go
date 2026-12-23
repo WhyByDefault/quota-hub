@@ -703,6 +703,20 @@ func (c *Catalog) CreditsFor(vendorID, modelID string) string {
 	return c.cached[vendorID].credits[strings.TrimSpace(modelID)]
 }
 
+// RoutingMetadata 从同一份目录缓存读出官方模型的倍率和图片能力。
+// 缓存缺失时倍率未知，且没有图片能力声明。
+func (c *Catalog) RoutingMetadata(vendorID, modelID string) (credits string, supportsImages, found bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	entry := c.cached[vendorID]
+	for _, model := range entry.models {
+		if strings.EqualFold(model.ID, modelID) {
+			return entry.credits[model.ID], core.ModelSupportsImages(model), true
+		}
+	}
+	return "", false, false
+}
+
 // cachedVendorID 解析缓存条目的归属供应商。
 //
 // 旧状态没有 vendor_id：当时只有 WorkBuddy 写模型缓存，按 realm 回填。
