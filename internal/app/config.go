@@ -149,5 +149,6 @@ func taskConfig(cfg admin.PluginConfig) tasks.Config {
 		AutoCheckinAt:         cfg.AutoCheckinAt,
 		AutoTasks:             cfg.AutoTasks,
 		AutoRaccoonDailyGrant: cfg.AutoRaccoonDailyGrant,
+		Notify:                cfg.NotifyConfig(),
 	}
 }

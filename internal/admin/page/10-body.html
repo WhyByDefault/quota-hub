@@ -165,6 +165,48 @@
         <label title="调用网页端 setting_info 触发服务器发放当日每日积分（幂等，已发不重复）。"><input type="checkbox" id="setRaccoonDailyGrant"> 小浣熊每日积分</label>
       </div>
       <div class="row" style="margin-top:12px">
+        <label><input type="checkbox" id="setNotifyDailyReport"> 每日签到日报</label>
+        <label style="margin-left:12px"><input type="checkbox" id="setNotifyAlerts"> 异常告警</label>
+        <label style="margin-left:12px"><input type="checkbox" id="setNotifyHistory"> 日报附带签到历史</label>
+      </div>
+      <div class="hint" style="margin-top:8px">通知通道留空即不发送任何外发请求；Webhook 支持飞书 / 企业微信 / Telegram 及通用 JSON，必填项仅当配置了对应通道时校验。</div>
+      <div class="row" style="margin-top:8px">
+        <label>Webhook URL <input type="text" id="setNotifyWebhookUrl" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." style="min-width:320px"></label>
+        <label style="margin-left:8px">类型
+          <select id="setNotifyWebhookType">
+            <option value="auto">自动识别</option>
+            <option value="feishu">飞书</option>
+            <option value="wecom">企业微信</option>
+            <option value="telegram">Telegram</option>
+            <option value="generic">通用 JSON</option>
+          </select>
+        </label>
+        <label style="margin-left:8px">Telegram chat_id <input type="text" id="setNotifyTelegramChatId"></label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label>SMTP 主机 <input type="text" id="setNotifySmtpHost" placeholder="smtp.example.com"></label>
+        <label style="margin-left:8px">端口 <input type="number" id="setNotifySmtpPort" placeholder="587" style="width:80px"></label>
+        <label style="margin-left:8px">加密
+          <select id="setNotifySmtpTls">
+            <option value="starttls">STARTTLS</option>
+            <option value="ssl">SSL/TLS</option>
+            <option value="none">无</option>
+          </select>
+        </label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label>用户名 <input type="text" id="setNotifySmtpUsername"></label>
+        <label style="margin-left:8px">密码 <input type="password" id="setNotifySmtpPassword" placeholder="留空表示保持已保存的密码" autocomplete="new-password"></label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label>发件人 <input type="text" id="setNotifySmtpFrom" placeholder="bot@example.com"></label>
+        <label style="margin-left:8px">收件人 <input type="text" id="setNotifySmtpTo" placeholder="a@example.com,b@example.com" style="min-width:240px"></label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label>告警去重窗口（分钟） <input type="number" id="setNotifyDedupMinutes" placeholder="60" style="width:90px"></label>
+        <label style="margin-left:8px">Token 过期预警天数 <input type="number" id="setNotifyTokenExpiryDays" placeholder="3" style="width:90px"></label>
+      </div>
+      <div class="row" style="margin-top:12px">
         <button class="act primary" id="btnSaveSettings">保存设置</button>
       </div>
       <div id="scheduleInfo" class="hint"></div>

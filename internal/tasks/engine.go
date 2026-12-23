@@ -313,15 +313,31 @@ func (s *Service) runCheckinAll(ctx context.Context) {
 	}
 	logger.Info("签到：开始处理全部账号")
 	count := 0
+	outcomes := make([]checkinOutcome, 0, 8)
 	s.forEachAccount(ctx, "", nil, func(ctx context.Context, account *accountContext) error {
 		if !core.SupportsCheckinFor(account.vendor, account.credential) {
 			return nil
 		}
+		outcome := checkinOutcome{
+			Label:   account.label(),
+			Vendor:  account.vendor.ID(),
+			UID:     account.uid(),
+			account: account,
+		}
 		result, errCheckin := s.Checkin(ctx, account.vendor, account.credential, CheckinTriggerSchedule)
 		if errCheckin != nil {
 			logger.Error("签到 %s：失败（%T）", account.vendor.ID(), errCheckin)
+			outcome.Status = checkinStatusError
+			outcome.Message = errCheckin.Error()
+			outcomes = append(outcomes, outcome)
 			return nil
 		}
+		outcome.Status = checkinResultStatus(result)
+		outcome.NotRecorded = result.NotRecorded
+		outcome.Message = result.Message
+		outcome.Credit = result.Credit
+		outcome.Energy = result.Energy
+		outcomes = append(outcomes, outcome)
 		switch {
 		case result.NotRecorded:
 			// 本次没真正领到（窗口未开启 / 领取被拒 / 未确认发放）。
@@ -337,6 +353,8 @@ func (s *Service) runCheckinAll(ctx context.Context) {
 		return nil
 	})
 	logger.Info("签到：已完成 %d 个账号", count)
+	sortOutcomes(outcomes)
+	s.sendDailyReport(ctx, outcomes)
 
 	if s.effectiveAutoTasks() {
 		for _, spec := range s.catalog.Specs() {
@@ -819,22 +837,26 @@ func (s *Service) markRateLimited(uid string, results []autoAllResult) {
 		return
 	}
 	limited := false
+	detail := ""
 	for _, result := range results {
 		if result.Status == "error" && core.IsRateLimitMessage(result.Message) {
 			limited = true
+			detail = result.Message
 			break
 		}
 	}
 	if !limited {
 		return
 	}
-	until := s.deps.Now().Add(rateLimitCooldown).Format(time.RFC3339)
+	untilTime := s.deps.Now().Add(rateLimitCooldown)
+	until := untilTime.Format(time.RFC3339)
 	s.deps.MutateState(func(current *state.State) {
 		if current.RateLimitedUntil == nil {
 			current.RateLimitedUntil = map[string]string{}
 		}
 		current.RateLimitedUntil[uid] = until
 	})
+	s.alertRateLimited(uid, detail, untilTime)
 }
 
 // runAutoAll 调用供应商的一键完成，并记录每条结果。

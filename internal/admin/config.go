@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"freetier2api-plugin/internal/core"
+	"freetier2api-plugin/internal/notify"
 )
 
 // PluginConfig 是 plugins.configs.freetier 解析出的有效全局配置。
@@ -46,6 +48,23 @@ type PluginConfig struct {
 	AutoTasks bool
 	// AutoRaccoonDailyGrant 开启小浣熊「每日积分」任务（网页端 setting_info）。
 	AutoRaccoonDailyGrant bool
+
+	// Notify* 是签到日报与异常告警的通知配置（Webhook / SMTP 邮件）。
+	NotifyWebhookURL      string
+	NotifyWebhookType     string
+	NotifyTelegramChatID  string
+	NotifySMTPHost        string
+	NotifySMTPPort        int
+	NotifySMTPUsername    string
+	NotifySMTPPassword    string
+	NotifySMTPFrom        string
+	NotifySMTPTo          string
+	NotifySMTPTLS         string
+	NotifyDailyReport     bool
+	NotifyAlerts          bool
+	NotifyIncludeHistory  bool
+	NotifyDedupMinutes    int
+	NotifyTokenExpiryDays int
 
 	// Raw 是配置的原始键值表（key → 原文），供供应商解析专属键。
 	Raw map[string]string
@@ -96,6 +115,14 @@ func DefaultPluginConfig() PluginConfig {
 		AutoTasks:     true,
 		// 小浣熊每日积分默认开启（网页端 setting_info 触发发放，幂等）。
 		AutoRaccoonDailyGrant: true,
+		// 通知通道默认都未配置；开启开关，配好通道后即可直接生效。
+		NotifyWebhookType:     notify.DefaultWebhookType,
+		NotifySMTPPort:        notify.DefaultSMTPPort,
+		NotifySMTPTLS:         notify.DefaultSMTPTLS,
+		NotifyDailyReport:     true,
+		NotifyAlerts:          true,
+		NotifyDedupMinutes:    notify.DefaultDedupMinutes,
+		NotifyTokenExpiryDays: notify.DefaultTokenExpiryDays,
 	}
 }
 
@@ -193,8 +220,97 @@ func applyConfigLine(cfg *PluginConfig, key, value string) error {
 		cfg.AutoTasks = ParseBool(value, cfg.AutoTasks)
 	case "auto_raccoon_daily_grant":
 		cfg.AutoRaccoonDailyGrant = ParseBool(value, cfg.AutoRaccoonDailyGrant)
+	case "notify_webhook_url":
+		cfg.NotifyWebhookURL = strings.TrimSpace(value)
+	case "notify_webhook_type":
+		if trimmed := strings.ToLower(strings.TrimSpace(value)); trimmed != "" {
+			cfg.NotifyWebhookType = trimmed
+		}
+	case "notify_telegram_chat_id":
+		cfg.NotifyTelegramChatID = strings.TrimSpace(value)
+	case "notify_smtp_host":
+		cfg.NotifySMTPHost = strings.TrimSpace(value)
+	case "notify_smtp_port":
+		port, errPort := parseOptionalInt(value)
+		if errPort != nil {
+			return fmt.Errorf("notify_smtp_port: %w", errPort)
+		}
+		if port > 0 {
+			cfg.NotifySMTPPort = port
+		}
+	case "notify_smtp_username":
+		cfg.NotifySMTPUsername = strings.TrimSpace(value)
+	case "notify_smtp_password":
+		cfg.NotifySMTPPassword = value
+	case "notify_smtp_from":
+		cfg.NotifySMTPFrom = strings.TrimSpace(value)
+	case "notify_smtp_to":
+		cfg.NotifySMTPTo = strings.TrimSpace(value)
+	case "notify_smtp_tls":
+		if trimmed := strings.ToLower(strings.TrimSpace(value)); trimmed != "" {
+			cfg.NotifySMTPTLS = trimmed
+		}
+	case "notify_daily_report":
+		cfg.NotifyDailyReport = ParseBool(value, cfg.NotifyDailyReport)
+	case "notify_alerts":
+		cfg.NotifyAlerts = ParseBool(value, cfg.NotifyAlerts)
+	case "notify_include_history":
+		cfg.NotifyIncludeHistory = ParseBool(value, cfg.NotifyIncludeHistory)
+	case "notify_dedup_minutes":
+		minutes, errMinutes := parseOptionalInt(value)
+		if errMinutes != nil {
+			return fmt.Errorf("notify_dedup_minutes: %w", errMinutes)
+		}
+		if minutes > 0 {
+			cfg.NotifyDedupMinutes = minutes
+		}
+	case "notify_token_expiry_days":
+		days, errDays := parseOptionalInt(value)
+		if errDays != nil {
+			return fmt.Errorf("notify_token_expiry_days: %w", errDays)
+		}
+		if days > 0 {
+			cfg.NotifyTokenExpiryDays = days
+		}
 	}
 	return nil
+}
+
+// parseOptionalInt 解析正整数配置（空值返回 0 表示未设置）。
+func parseOptionalInt(raw string) (int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, nil
+	}
+	value, errParse := strconv.Atoi(trimmed)
+	if errParse != nil {
+		return 0, fmt.Errorf("%q is not an integer", trimmed)
+	}
+	if value < 0 {
+		return 0, fmt.Errorf("%d must be non-negative", value)
+	}
+	return value, nil
+}
+
+// NotifyConfig 把通知配置投影成 notify.Config。
+func (cfg PluginConfig) NotifyConfig() notify.Config {
+	return notify.Config{
+		WebhookURL:      cfg.NotifyWebhookURL,
+		WebhookType:     cfg.NotifyWebhookType,
+		TelegramChatID:  cfg.NotifyTelegramChatID,
+		SMTPHost:        cfg.NotifySMTPHost,
+		SMTPPort:        cfg.NotifySMTPPort,
+		SMTPUsername:    cfg.NotifySMTPUsername,
+		SMTPPassword:    cfg.NotifySMTPPassword,
+		SMTPFrom:        cfg.NotifySMTPFrom,
+		SMTPTo:          cfg.NotifySMTPTo,
+		SMTPTLS:         cfg.NotifySMTPTLS,
+		DailyReport:     cfg.NotifyDailyReport,
+		Alerts:          cfg.NotifyAlerts,
+		IncludeHistory:  cfg.NotifyIncludeHistory,
+		DedupMinutes:    cfg.NotifyDedupMinutes,
+		TokenExpiryDays: cfg.NotifyTokenExpiryDays,
+	}
 }
 
 // Validate 校验配置。错误信息直接指向有问题的键，便于运维定位。
@@ -217,6 +333,9 @@ func ValidatePluginConfig(cfg PluginConfig) error {
 	}
 	if strings.TrimSpace(cfg.StateDir) == "" {
 		return fmt.Errorf("state_dir is empty")
+	}
+	if errNotify := cfg.NotifyConfig().Validate(); errNotify != nil {
+		return errNotify
 	}
 	return nil
 }

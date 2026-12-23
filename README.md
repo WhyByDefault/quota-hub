@@ -152,6 +152,15 @@ curl http://localhost:8317/v1/messages \
 - **账号级冷却**：命中限流后该账号进入 10 分钟冷却（记录在 `state.json` 的 `rate_limited_until`），冷却期内再点一键任务会直接跳过并说明「至 HH:MM」，到期自动恢复，无需手动干预。
 - 结果摘要只列真正需要处理的问题；`已领过 / 已签到 / 无此任务 / 跳过剩余任务` 只计入「未执行」的数量，不占详情行。
 
+### 6. 签到日报与异常告警通知
+
+插件支持在每日自动签到结束后推送签到日报，并对异常状态发送告警，通知通道为 **Webhook**（兼容飞书 / 企业微信 / Telegram 及通用 JSON）或 **SMTP 邮件**。配置可写在 `config.yaml` 的 `plugins.configs.freetier`，也可在控制台「运行期设置」中填写（控制台保存后以页面配置为准；Webhook URL 与 SMTP 密码回显只显示掩码，日志与报错同样脱敏）。
+
+- **每日签到日报**：汇总成功 / 已签到 / 失败 / 未完成账号数、异常原因、各账号本次所得积分与剩余额度（尽力查询，失败则省略），可选附带当天签到历史摘要。
+- **异常告警**：签到失败、「无可用签到活动」（无签到活动 / 暂无签到活动 / 未找到每日签到活动等）、Token 即将过期（按 `notify_token_expiry_days` 提前预警）、命中 429 冷却时触发；同一异常在 `notify_dedup_minutes` 窗口内（默认 60 分钟）只通知一次，避免重试刷屏。
+- **失败隔离与降级**：通知在后台发送，失败只记日志并自动重试；同时配置 Webhook 与 SMTP 时任一通道成功即视为送达，全部失败不影响签到 / 任务主流程。
+- **未配置不外发**：未填写任何通道地址时不产生任何外发请求，行为与之前一致。
+
 ## 配置说明
 
 在宿主 `config.yaml` 的 `plugins.configs.freetier` 下可配置以下常用项（大多数运行期设置可直接在控制台页面调整并即时生效）：
@@ -174,6 +183,21 @@ curl http://localhost:8317/v1/messages \
 | `log_to_host` | bool | `true` | 把插件日志镜像进宿主 `main.log`，CLIProxyAPI 面板的日志页可直接查看 |
 | `host_log_file` | string | 自动探测 | 宿主日志文件路径。留空时按 `state_dir` 反推 `<base>/auths/logs/main.log` 或 `<base>/logs/main.log`，都不存在则不启用 |
 | `host_log_level` | string | `info` | 镜像到宿主日志的最低级别：`debug` / `info` / `error` |
+| `notify_webhook_url` | string | 空 | Webhook 地址（飞书 / 企业微信 / Telegram / 通用 JSON）；留空表示不启用 Webhook |
+| `notify_webhook_type` | string | `auto` | Webhook 格式：`auto`（按主机名识别）/ `feishu` / `wecom` / `telegram` / `generic` |
+| `notify_telegram_chat_id` | string | 空 | Telegram 推送目标 chat_id（`notify_webhook_type` 为 `telegram` 或自动识别为 Telegram 时必填） |
+| `notify_smtp_host` | string | 空 | SMTP 服务器地址；留空表示不启用邮件 |
+| `notify_smtp_port` | int | `587` | SMTP 端口 |
+| `notify_smtp_tls` | string | `starttls` | SMTP 加密模式：`starttls` / `ssl` / `none` |
+| `notify_smtp_username` | string | 空 | SMTP 登录用户名 |
+| `notify_smtp_password` | string | 空 | SMTP 密码 / 授权码（不明文回显、不进日志） |
+| `notify_smtp_from` | string | 空 | 发件人地址（留空时回落 `notify_smtp_username`） |
+| `notify_smtp_to` | string | 空 | 收件人列表（逗号 / 分号分隔） |
+| `notify_daily_report` | bool | `true` | 每日自动签到结束后推送签到日报 |
+| `notify_alerts` | bool | `true` | 开启异常告警（签到失败 / 无可用签到活动 / Token 即将过期 / 429 冷却） |
+| `notify_include_history` | bool | `false` | 日报中附带各账号当天签到历史摘要 |
+| `notify_dedup_minutes` | int | `60` | 同一异常告警的去重窗口（分钟，0 回落默认值） |
+| `notify_token_expiry_days` | int | `3` | Token 过期预警提前天数（0 回落默认值） |
 
 ## 项目架构
 

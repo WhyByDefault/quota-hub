@@ -145,6 +145,7 @@ func (s *Service) keepaliveOne(ctx context.Context, callbackID string, account *
 		VendorID: account.vendor.ID(),
 		Realm:    account.credential.RegionValue(),
 	}
+	s.checkTokenExpiry(account)
 	refreshed, errRefresh := s.RefreshAccount(ctx, callbackID, account)
 	if errRefresh != nil {
 		result.Message = errRefresh.Error()

@@ -189,12 +189,15 @@ type layerRule struct {
 // catalog（模型快照）+ core（契约）+ hostbridge（宿主通信）+ logger（日志），多一个都不行——
 // 这条规则挡住了 vendor 反向依赖 auth / state / tasks / admin 的所有可能。
 var layerRules = []layerRule{
-	{pkg: "core", forbidden: []string{"admin", "app", "auth", "hostbridge", "logger", "state", "tasks", "vendors"}},
+	{pkg: "core", forbidden: []string{"admin", "app", "auth", "hostbridge", "logger", "notify", "state", "tasks", "vendors"}},
 	{pkg: "logger"},
-	{pkg: "catalog", forbidden: []string{"admin", "app", "auth", "core", "hostbridge", "state", "tasks", "vendors"}},
-	{pkg: "state", forbidden: []string{"admin", "app", "auth", "hostbridge", "tasks", "vendors"}},
-	{pkg: "hostbridge", forbidden: []string{"admin", "app", "auth", "state", "tasks", "vendors"}},
-	{pkg: "auth", forbidden: []string{"admin", "app", "tasks", "vendors"}},
+	{pkg: "catalog", forbidden: []string{"admin", "app", "auth", "core", "hostbridge", "notify", "state", "tasks", "vendors"}},
+	{pkg: "state", forbidden: []string{"admin", "app", "auth", "hostbridge", "notify", "tasks", "vendors"}},
+	{pkg: "hostbridge", forbidden: []string{"admin", "app", "auth", "notify", "state", "tasks", "vendors"}},
+	{pkg: "auth", forbidden: []string{"admin", "app", "notify", "tasks", "vendors"}},
+	// notify 是纯外发通道（Webhook / SMTP），只依赖标准库与 logger；
+	// 不感知任务引擎、状态文件与管理接口。
+	{pkg: "notify", allowlist: []string{"logger"}},
 	{pkg: "tasks", forbidden: []string{"admin", "app", "vendors"}},
 	{pkg: "admin", forbidden: []string{"app"}},
 	{pkg: "vendors/autoclaw", allowlist: []string{"catalog", "core", "hostbridge", "logger"}},
@@ -214,7 +217,8 @@ var layerRules = []layerRule{
 // 白名单会先把它拦下来，提示补规则，而不是让它静默进入依赖图。
 var internalPackages = map[string]bool{
 	"admin": true, "app": true, "auth": true, "core": true,
-	"catalog": true, "hostbridge": true, "logger": true, "state": true, "tasks": true, "vendors": true,
+	"catalog": true, "hostbridge": true, "logger": true, "notify": true,
+	"state": true, "tasks": true, "vendors": true,
 }
 
 func TestInternalPackageAllowlist(t *testing.T) {

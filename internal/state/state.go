@@ -49,6 +49,29 @@ type CheckinRecord struct {
 	ProvisionalDate string `json:"provisional_date,omitempty"`
 }
 
+// NotifySettings 是控制台保存的通知配置（state.json 覆盖 config.yaml 的整组设置）。
+//
+// 只有用户在控制台保存过通知设置时才存在；非 nil 即表示以这里的值为准
+// （包括空字符串 = 未配置）。Webhook URL 与 SMTP 密码属于敏感字段：控制台
+// 回显一律走掩码，日志不得输出原文。
+type NotifySettings struct {
+	WebhookURL      string `json:"webhook_url,omitempty"`
+	WebhookType     string `json:"webhook_type,omitempty"`
+	TelegramChatID  string `json:"telegram_chat_id,omitempty"`
+	SMTPHost        string `json:"smtp_host,omitempty"`
+	SMTPPort        int    `json:"smtp_port,omitempty"`
+	SMTPUsername    string `json:"smtp_username,omitempty"`
+	SMTPPassword    string `json:"smtp_password,omitempty"`
+	SMTPFrom        string `json:"smtp_from,omitempty"`
+	SMTPTo          string `json:"smtp_to,omitempty"`
+	SMTPTLS         string `json:"smtp_tls,omitempty"`
+	DailyReport     bool   `json:"daily_report"`
+	Alerts          bool   `json:"alerts"`
+	IncludeHistory  bool   `json:"include_history"`
+	DedupMinutes    int    `json:"dedup_minutes,omitempty"`
+	TokenExpiryDays int    `json:"token_expiry_days,omitempty"`
+}
+
 // CheckinHistoryEntry 是一次签到执行的记录（滚动历史，每个账号只留最近若干条）。
 //
 // 不含 account / vendor 字段：身份由 map 键承载（见 CheckinHistoryKey）。
@@ -113,6 +136,10 @@ type State struct {
 	// AutoRaccoonDailyGrant 开启小浣熊「每日积分」任务（网页端 setting_info）。
 	// nil = 未设置，回落配置默认值。
 	AutoRaccoonDailyGrant *bool `json:"auto_raccoon_daily_grant,omitempty"`
+	// Notify 是控制台保存的通知配置；nil = 未设置，回落 config.yaml。
+	Notify *NotifySettings `json:"notify,omitempty"`
+	// NotifySent 记录告警/日报最近一次成功发送的时间（RFC3339，键为去重键）。
+	NotifySent map[string]string `json:"notify_sent,omitempty"`
 	// TaskSchedules 是按任务族保存的整点小时列表（0-23）。
 	// 与 TaskScheduleMinutes 并存：整点是存量语义，分钟是精确排程。两者同时
 	// 存在时**分钟优先**（见 tasks.EffectiveScheduleMinutes）。
@@ -210,6 +237,7 @@ func New() *State {
 		ModelAliases:   map[string]string{},
 		AccountAliases: map[string]string{},
 		TaskSchedules:  map[string][]int{},
+		NotifySent:     map[string]string{},
 	}
 }
 
@@ -297,6 +325,9 @@ func normalize(state *State) {
 	if state.AccountAliases == nil {
 		state.AccountAliases = map[string]string{}
 	}
+	if state.NotifySent == nil {
+		state.NotifySent = map[string]string{}
+	}
 }
 
 // Snapshot 返回状态深拷贝，调用方可安全读取。
@@ -362,6 +393,14 @@ func clone(state *State) State {
 	out.AccountAliases = make(map[string]string, len(state.AccountAliases))
 	for key, value := range state.AccountAliases {
 		out.AccountAliases[key] = value
+	}
+	if state.Notify != nil {
+		notifyCopy := *state.Notify
+		out.Notify = &notifyCopy
+	}
+	out.NotifySent = make(map[string]string, len(state.NotifySent))
+	for key, value := range state.NotifySent {
+		out.NotifySent[key] = value
 	}
 	return out
 }

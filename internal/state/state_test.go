@@ -21,6 +21,9 @@ func TestStoreRoundTripPreservesFields(t *testing.T) {
 		s.DisabledModels = []string{"vendor:model"}
 		s.ModelAliases = map[string]string{"vendor:model": "alias"}
 		s.AccountAliases = map[string]string{"workbuddycn-u1": "工作号"}
+		s.TaskSchedules = map[string][]int{"checkin": {10}}
+		s.Notify = &NotifySettings{WebhookURL: "https://open.feishu.cn/open-apis/bot/v2/hook/t", WebhookType: "feishu", DailyReport: true}
+		s.NotifySent = map[string]string{"rate_limited:u1": "2026-12-23T10:00:00Z"}
 		s.Checkin["u1"] = CheckinRecord{LastDate: "2026-10-18", Streak: 3}
 		s.Tasks["u1\x1fchat_5"] = TaskRecord{LastStatus: "done", Credit: 10}
 	})
@@ -44,6 +47,12 @@ func TestStoreRoundTripPreservesFields(t *testing.T) {
 	}
 	if got.Checkin["u1"].Streak != 3 || got.Tasks["u1\x1fchat_5"].Credit != 10 {
 		t.Fatalf("records lost: %#v", got)
+	}
+	if got.Notify == nil || got.Notify.WebhookURL != "https://open.feishu.cn/open-apis/bot/v2/hook/t" || !got.Notify.DailyReport {
+		t.Fatalf("notify settings lost: %#v", got.Notify)
+	}
+	if got.NotifySent["rate_limited:u1"] != "2026-12-23T10:00:00Z" {
+		t.Fatalf("notify sent map lost: %#v", got.NotifySent)
 	}
 	raw, errRead := os.ReadFile(filepath.Join(dir, "state.json"))
 	if errRead != nil || len(raw) == 0 {
