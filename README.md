@@ -162,6 +162,24 @@ curl http://localhost:8317/v1/messages \
 
 `profile` 接受 `minimal`、`balanced`、`free`、`full`。可选布尔覆盖项为 `hide_official`、`hide_dated`、`hide_pseudo`、`merge`、`limit_credits`，另可传入非负数值 `max_credits` 与字符串数组 `exclude_families`。通过 API 直接操作时，如果返回 `restart_pending: true`，请让 CPA 重载配置或重启以刷新 `/v1/models`。预览中的对外数量是插件基于现有缓存和额外模型配置的估算，宿主还可能注册其他提供方的模型。
 
+#### 客户端导出与系统体检
+
+在控制台「模型 → 客户端导出与系统体检」生成可复制、可下载的客户端配置，或运行 Doctor。两个接口均使用 CPA 管理鉴权，返回 JSON 及 `Cache-Control: no-store`，无必填参数。路径前缀为 `/v0/management/plugins/freetier`。
+
+| 方法和路径 | 返回 |
+| --- | --- |
+| `GET /clients/export` | `base_url`、`api_key_placeholder`、当前启用别名 `models`、配置片段 `clients`、待宿主重载标记 `restart_pending`、不兼容别名数量 `skipped_model_count` |
+| `GET /doctor` | 人类可读的 `summary`、过期窗口 `token_expiry_days`，以及带 `code`、`category`、`severity`、`target`、`suggestion` 的 `issues` |
+
+`schema_version` 当前为 `1`。同版本只增加字段、枚举值和诊断代码，客户端应忽略未知字段和无法识别的问题代码。导出没有启用别名时返回 `models: []` 和 `clients: []`。每个客户端片段带 `id`、`name`、`filename`、`format`、`instructions` 和 `content`。默认地址为 `http://127.0.0.1:8317/v1`，远程部署时在客户端中改成可访问的 CPA 地址。鉴权使用 CPA 的代理 API Key。
+
+- **OpenCode 2.x**。将 JSON 中的 `providers.quota-hub` 合并到 OpenCode 配置，设置环境变量 `CPA_API_KEY`。[OpenCode 配置说明](https://opencode.ai/docs/providers/)
+- **Cherry Studio**。新建 OpenAI 自定义供应商，粘贴片段中的地址并逐项添加模型 ID。[Cherry Studio 自定义供应商说明](https://cherryai.com/docs/en/pre-basic/providers/zi-ding-yi-fu-wu-shang/)
+- **CC Switch**。合并 `provider.quota-hub` 到 OpenCode 全局配置，再在 CC Switch 的 OpenCode 页签使用「导入当前配置」，在供应商界面设置代理密钥。[CC Switch 全局配置导入说明](https://github.com/farion1231/cc-switch/issues/9177)
+- **Magpie 0.1.8+**。打开 `magpie://import` 链接，在确认对话框中填入代理密钥。[Magpie 导入说明](https://usemagpie.ai/docs/import)
+
+Doctor 检查凭证解析、缺失和权限、Token 临期与已过期、混池图片能力和倍率（免费与非免费混合、最高倍率至少为最低倍率两倍、已知混合未知），以及无效别名、缓存与禁用键、宿主模板占位密钥。Token 窗口采用通知设置（默认 3 天）。`credentials[N]` 对应本插件宿主凭证清单的一基序号。体检读取宿主工作目录中的 `config.yaml` 与插件的 `state.json`。宿主配置使用其他路径时，会返回 `host_config_unavailable`。配置检查适用于模板中的块映射与标量列表，已经散列的管理密钥无法判断原文是否为占位值。文件检查覆盖宿主上报的凭证和配置声明的凭证目录。体检仅读取快照及凭证，单项异常以问题条目返回。响应省略密钥、凭证内容和底层读盘错误。
+
 ### 4. 账号别名
 
 账号概览的「账号」列默认显示上游回传的昵称/邮箱，部分平台只给不可修改的默认昵称，多账号时很难分辨。点击该列的名称或 `✎` 图标即可设置自定义别名，编辑框会预填当前名称；展示顺序变为 **别名 → 上游昵称/邮箱 → 文件名 → 账号 ID**。留空保存、或填回原名称，都视为不设别名（直接清除记录、沿用上游名称），未设置别名时行为不变。

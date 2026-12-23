@@ -667,3 +667,62 @@
     }).catch(function (err) { profileResult.textContent = err.message; })
       .finally(function () { setModelProfileBusy(false); });
   });
+
+  var clientExportLoad = document.getElementById("clientExportLoad");
+  var clientExportStatus = document.getElementById("clientExportStatus");
+  var clientExportSnippets = document.getElementById("clientExportSnippets");
+  clientExportLoad.addEventListener("click", function () {
+    clientExportLoad.disabled = true;
+    clientExportSnippets.textContent = "";
+    clientExportStatus.textContent = t("查询中…");
+    api("GET", "/clients/export").then(function (data) {
+      clientExportStatus.textContent = "";
+      if (!data) return;
+      if (!data.clients.length) clientExportStatus.textContent = t("没有可导出的启用别名。");
+      else if (data.restart_pending) clientExportStatus.textContent = t("模型变更待宿主同步。");
+      if (data.skipped_model_count) clientExportStatus.textContent += " " + t("部分别名无法导出，请查看 Doctor。");
+      data.clients.forEach(function (snippet) {
+        var group = document.createElement("details");
+        var label = document.createElement("summary");
+        var help = document.createElement("p");
+        var content = document.createElement("textarea");
+        var copy = document.createElement("button");
+        var download = document.createElement("button");
+        label.textContent = snippet.name;
+        help.textContent = snippet.instructions;
+        content.setAttribute("aria-label", snippet.name);
+        content.readOnly = true;
+        content.rows = 5;
+        content.value = snippet.content;
+        copy.className = download.className = "act";
+        copy.type = download.type = "button";
+        copy.textContent = t("复制");
+        download.textContent = t("下载");
+        copy.addEventListener("click", function () {
+          content.select();
+          if (navigator.clipboard) navigator.clipboard.writeText(content.value).catch(function () { content.select(); });
+        });
+        download.addEventListener("click", function () {
+          var link = document.createElement("a");
+          link.download = snippet.filename;
+          link.href = URL.createObjectURL(new Blob([content.value], {type: "text/plain;charset=utf-8"}));
+          link.click();
+          setTimeout(function () { URL.revokeObjectURL(link.href); }, 1000);
+        });
+        group.append(label, help, content, copy, download);
+        clientExportSnippets.appendChild(group);
+      });
+    }).catch(function (err) { clientExportStatus.textContent = err.message; })
+      .finally(function () { clientExportLoad.disabled = false; });
+  });
+
+  var doctorRun = document.getElementById("doctorRun");
+  var doctorSummary = document.getElementById("doctorSummary");
+  doctorRun.addEventListener("click", function () {
+    doctorRun.disabled = true;
+    doctorSummary.textContent = t("查询中…");
+    api("GET", "/doctor", null, {timeout: API_SLOW_TIMEOUT_MS}).then(function (data) {
+      doctorSummary.textContent = data ? data.summary : "";
+    }).catch(function (err) { doctorSummary.textContent = err.message; })
+      .finally(function () { doctorRun.disabled = false; });
+  });
