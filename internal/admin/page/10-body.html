@@ -175,6 +175,16 @@
           <ul id="modelProfileChanges"></ul>
         </details>
       </details>
+      <details class="model-profiles">
+        <summary>客户端导出与系统体检</summary>
+        <div class="row">
+          <button type="button" class="act" id="clientExportLoad">生成客户端配置</button>
+          <button type="button" class="act" id="doctorRun">运行 Doctor</button>
+        </div>
+        <p id="clientExportStatus" role="status"></p>
+        <div id="clientExportSnippets"></div>
+        <pre id="doctorSummary" role="status" style="white-space:pre-wrap"></pre>
+      </details>
       <div class="model-vendor-filter" id="modelVendorFilter" role="group" aria-label="按渠道筛选"></div>
       <div class="hint">
         点击「模型 ID」列的模型名或其右侧 ✎ 即可编辑别名（留空=恢复官方 ID）。<b>不同供应商的模型设成同一别名</b>，宿主会当成一个 ID 自动调度。

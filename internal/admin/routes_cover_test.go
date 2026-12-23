@@ -9,11 +9,14 @@ package admin
 import (
 	"encoding/json"
 	"net/http"
-
-	"freetier2api-plugin/cpasdk/pluginapi"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"freetier2api-plugin/cpasdk/pluginabi"
+	"freetier2api-plugin/cpasdk/pluginapi"
+	"freetier2api-plugin/internal/hostbridge"
 )
 
 var consoleAPICall = regexp.MustCompile(`api\(\s*"([A-Za-z]+)"\s*,\s*"([^"$+]*)"`)
@@ -49,6 +52,56 @@ func TestConsoleCallsAreRegisteredRoutes(t *testing.T) {
 		t.Fatal("没有从 console.html 提取到任何 api() 调用，正则失效")
 	}
 	t.Logf("控制台调用的 %d 条路由全部已注册", len(seen))
+}
+
+func TestReadOnlyDiagnosticRoutes(t *testing.T) {
+	service := newService(t)
+	hostbridge.Configure(func(_ string, method string, _ any) (json.RawMessage, error) {
+		if method != pluginabi.MethodHostAuthList {
+			t.Fatalf("意外宿主方法：%s", method)
+		}
+		return json.RawMessage("[]"), nil
+	})
+	t.Cleanup(func() { hostbridge.Configure(nil) })
+	for _, suffix := range []string{"/clients/export", "/doctor"} {
+		path := "/plugins/freetier" + suffix
+		if !slices.ContainsFunc(service.Registration().Routes, func(route pluginapi.ManagementRoute) bool {
+			return route.Method == "GET" && route.Path == path
+		}) {
+			t.Fatalf("管理路由未注册：%s", path)
+		}
+		for _, method := range []string{"GET", "POST"} {
+			request, _ := json.Marshal(pluginapi.ManagementRequest{Method: method, Path: "/v0/management" + path})
+			raw, err := service.Handle(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var response struct{ Result pluginapi.ManagementResponse }
+			if err := json.Unmarshal(raw, &response); err != nil {
+				t.Fatal(err)
+			}
+			if method == "POST" && response.Result.StatusCode != 404 {
+				t.Fatalf("写入方法不应匹配：%s", path)
+			}
+			if method == "GET" && (response.Result.StatusCode != 200 || response.Result.Headers.Get("Cache-Control") != "no-store" ||
+				!strings.Contains(string(response.Result.Body), `"schema_version":1`)) {
+				t.Fatalf("路由响应无效：%s %s", path, response.Result.Body)
+			}
+			if method == "GET" && suffix == "/doctor" && !strings.Contains(string(response.Result.Body), `"summary":"Doctor`) {
+				t.Fatal("空数据应返回可读摘要")
+			}
+		}
+	}
+}
+
+func TestConsoleDiagnosticsControls(t *testing.T) {
+	page := Page("/plugins/freetier")
+	for _, token := range []string{`id="clientExportLoad"`, `id="doctorRun"`, `api("GET", "/clients/export")`, `api("GET", "/doctor"`,
+		`navigator.clipboard.writeText(content.value)`, `link.download = snippet.filename`, `doctorSummary.textContent = data ? data.summary`} {
+		if !strings.Contains(page, token) {
+			t.Errorf("控制台缺少 %s", token)
+		}
+	}
 }
 
 func TestSummaryRoute(t *testing.T) {

@@ -126,6 +126,8 @@ func (s *Service) Registration() pluginapi.ManagementRegistrationResponse {
 
 func (s *Service) managementRoutes(prefix string) []pluginapi.ManagementRoute {
 	routes := []pluginapi.ManagementRoute{
+		{Method: "GET", Path: prefix + "/clients/export", Description: "导出启用模型别名的客户端配置。"},
+		{Method: "GET", Path: prefix + "/doctor", Description: "只读检查凭证、模型池和配置。"},
 		{Method: "GET", Path: prefix + "/summary", Description: "账号、签到、额度趋势与别名调用汇总。"},
 		{Method: "GET", Path: prefix + "/status", Description: "账号、额度与任务状态概览。"},
 		{Method: "GET", Path: prefix + "/vendors", Description: "列出已启用的供应商（供添加账号下拉与分组展示）。"},
@@ -179,6 +181,12 @@ func (s *Service) Handle(request []byte) ([]byte, error) {
 	switch {
 	case method == http.MethodGet && matchesResourcePath(rpc.Path, id.ID, "/console"):
 		return core.OKEnvelope(HTMLResponse(http.StatusOK, PageBytes("/plugins/"+id.ID)))
+
+	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, "/clients/export"):
+		return core.OKEnvelope(s.handleClientExport(rpc))
+
+	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, "/doctor"):
+		return core.OKEnvelope(s.handleDoctor(rpc))
 
 	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, "/summary"):
 		return core.OKEnvelope(s.summaryResponse(rpc))
