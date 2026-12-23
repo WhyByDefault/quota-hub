@@ -146,6 +146,15 @@ The console's **Run tasks** action executes check-in, growth tasks, activity per
 - **Account-level cooldown**: after hitting a rate limit, the account enters a 10-minute cooldown (recorded as `rate_limited_until` in `state.json`). Running batch tasks again during the cooldown skips it and states "until HH:MM"; it recovers automatically when the cooldown expires, with no manual intervention.
 - The result summary lists only problems that actually need attention; `already claimed / already checked in / no such task / remaining tasks skipped` count only toward the "not executed" total and do not take detail lines.
 
+### 6. Check-in Daily Reports and Alerts
+
+The plugin can push a daily check-in report after each automated check-in run and send alerts for abnormal states via **Webhook** (Feishu / WeCom / Telegram or generic JSON) or **SMTP email**. Settings live under `plugins.configs.freetier` in `config.yaml` or in the console "Runtime settings" panel (console values override YAML; Webhook URLs and SMTP passwords are only echoed as masked values and are scrubbed from logs and errors).
+
+- **Daily report**: success / already / failed / incomplete account counts, failure reasons, per-account credits and remaining quota (best-effort lookup, omitted on failure), optionally with today's check-in history summary.
+- **Alerts**: check-in failures, "no check-in activity" responses, tokens about to expire (`notify_token_expiry_days`), and 429 cooldown. The same anomaly is reported once per `notify_dedup_minutes` window (default 60 minutes) to avoid retry spam; token expiry alerts are capped at once per account per day.
+- **Failure isolation**: notifications are sent in the background; failures are logged and retried automatically. When both Webhook and SMTP are configured, delivery through either channel succeeds; total failure never affects check-in or task flows and rolls back the dedupe mark so the alert can be resent within its window (and the daily report can be resent the same day). Leaving the SMTP password blank in the console keeps the saved password; tick "Clear saved password" to remove it.
+- **No outbound requests when unconfigured**: leaving channel URLs/hosts empty makes no external requests and keeps the previous behavior.
+
 ## Configuration
 
 The following common settings can be configured under `plugins.configs.freetier` in the host `config.yaml` (most runtime settings can be adjusted directly on the console page and take effect immediately):
@@ -168,6 +177,21 @@ The following common settings can be configured under `plugins.configs.freetier`
 | `log_to_host` | bool | `true` | Mirror plugin logs into the host `main.log` so they show up in the CLIProxyAPI panel log page |
 | `host_log_file` | string | auto-detect | Host log file path. Empty means derive `<base>/auths/logs/main.log` or `<base>/logs/main.log` from `state_dir`; disabled when neither exists |
 | `host_log_level` | string | `info` | Minimum level mirrored to the host log: `debug` / `info` / `error` |
+| `notify_webhook_url` | string | empty | Webhook URL (Feishu / WeCom / Telegram / generic JSON); empty disables Webhook |
+| `notify_webhook_type` | string | `auto` | Webhook format: `auto` (detect by host) / `feishu` / `wecom` / `telegram` / `generic` |
+| `notify_telegram_chat_id` | string | empty | Telegram target chat_id (required when `notify_webhook_type` is `telegram` or auto-detected as Telegram) |
+| `notify_smtp_host` | string | empty | SMTP server host; empty disables email |
+| `notify_smtp_port` | int | `587` | SMTP port |
+| `notify_smtp_tls` | string | `starttls` | SMTP encryption: `starttls` / `ssl` / `none` (`none` only allows anonymous relays without auth; a username is rejected to avoid sending the password in plaintext) |
+| `notify_smtp_username` | string | empty | SMTP username |
+| `notify_smtp_password` | string | empty | SMTP password / app password (masked on display, scrubbed from logs) |
+| `notify_smtp_from` | string | empty | Sender address (falls back to `notify_smtp_username`) |
+| `notify_smtp_to` | string | empty | Recipient list (comma / semicolon separated) |
+| `notify_daily_report` | bool | `true` | Push a daily check-in report after each automated check-in run |
+| `notify_alerts` | bool | `true` | Enable anomaly alerts (check-in failures / no check-in activity / expiring tokens / 429 cooldown) |
+| `notify_include_history` | bool | `false` | Include each account's daily check-in history summary in the report |
+| `notify_dedup_minutes` | int | `60` | Dedupe window for the same alert in minutes (0 falls back to default) |
+| `notify_token_expiry_days` | int | `3` | Days ahead to warn about expiring tokens (0 falls back to default) |
 
 ## Project Architecture
 

@@ -196,12 +196,37 @@
     runAutoAll(selectedAccountIDs(), this);
   });
   document.getElementById("btnSaveSettings").addEventListener("click", function () {
-    // 只提交三个开关：签到时间与各任务执行时刻都沿用已存值，后端对缺省
+    // 只提交页面上的字段：签到时间与各任务执行时刻都沿用已存值，后端对缺省
     // 字段不做改动，因此不会把用户已有配置清空。
+    var notifyNumber = function (id) {
+      var raw = document.getElementById(id).value;
+      if (raw === "" || raw === null || raw === undefined) return 0;
+      var parsed = parseInt(raw, 10);
+      return isNaN(parsed) ? 0 : parsed;
+    };
     var payload = {
       auto_checkin: document.getElementById("setAutoCheckin").checked,
       auto_tasks: document.getElementById("setAutoTasks").checked,
-      auto_raccoon_daily_grant: document.getElementById("setRaccoonDailyGrant").checked
+      auto_raccoon_daily_grant: document.getElementById("setRaccoonDailyGrant").checked,
+      notify: {
+        // 回显值是掩码；原样提交时后端识别掩码并沿用已保存的原文。
+        webhook_url: document.getElementById("setNotifyWebhookUrl").value,
+        webhook_type: document.getElementById("setNotifyWebhookType").value,
+        telegram_chat_id: document.getElementById("setNotifyTelegramChatId").value,
+        smtp_host: document.getElementById("setNotifySmtpHost").value,
+        smtp_port: notifyNumber("setNotifySmtpPort"),
+        smtp_username: document.getElementById("setNotifySmtpUsername").value,
+        smtp_password: document.getElementById("setNotifySmtpPassword").value,
+        smtp_password_clear: document.getElementById("setNotifySmtpPasswordClear").checked,
+        smtp_from: document.getElementById("setNotifySmtpFrom").value,
+        smtp_to: document.getElementById("setNotifySmtpTo").value,
+        smtp_tls: document.getElementById("setNotifySmtpTls").value,
+        daily_report: document.getElementById("setNotifyDailyReport").checked,
+        alerts: document.getElementById("setNotifyAlerts").checked,
+        include_history: document.getElementById("setNotifyHistory").checked,
+        dedup_minutes: notifyNumber("setNotifyDedupMinutes"),
+        token_expiry_days: notifyNumber("setNotifyTokenExpiryDays")
+      }
     };
     api("POST", "/settings", payload).then(function (data) {
       banner("ok", t("设置已保存并生效"));

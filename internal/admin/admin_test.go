@@ -211,6 +211,7 @@ func (s stubTaskDeps) Config() tasks.Config {
 	return tasks.Config{
 		EnabledRealms: cfg.EnabledRealms, AutoCheckin: cfg.AutoCheckin,
 		AutoCheckinAt: cfg.AutoCheckinAt, AutoTasks: cfg.AutoTasks,
+		AutoRaccoonDailyGrant: cfg.AutoRaccoonDailyGrant, Notify: cfg.NotifyConfig(),
 	}
 }
 

@@ -115,13 +115,19 @@ func (s *Service) Checkin(ctx context.Context, vendor core.Vendor, credential *c
 	}
 	if errCheckin != nil {
 		s.recordCheckinFailure(vendor, credential, trigger, errCheckin.Error())
+		s.alertCheckinFailure(vendor, credential, errCheckin.Error())
 		return nil, errCheckin
 	}
 	if result == nil {
 		s.recordCheckinFailure(vendor, credential, trigger, "签到未返回结果")
+		s.alertCheckinFailure(vendor, credential, "签到未返回结果")
 		return nil, fmt.Errorf("签到未返回结果")
 	}
 	s.recordCheckinResult(vendor, credential, trigger, result)
+	s.checkTokenExpiry(&accountContext{vendor: vendor, credential: credential})
+	if result.NotRecorded && isNoCheckinActivity(result.Message) {
+		s.alertNoCheckinActivity(vendor, credential, result.Message)
+	}
 	return result, nil
 }
 

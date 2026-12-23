@@ -500,6 +500,26 @@
       document.getElementById("setAutoCheckin").checked = !!settings.auto_checkin;
       document.getElementById("setAutoTasks").checked = !!settings.auto_tasks;
       document.getElementById("setRaccoonDailyGrant").checked = !!settings.auto_raccoon_daily_grant;
+      var notifySettings = settings.notify || {};
+      document.getElementById("setNotifyDailyReport").checked = !!notifySettings.daily_report;
+      document.getElementById("setNotifyAlerts").checked = !!notifySettings.alerts;
+      document.getElementById("setNotifyHistory").checked = !!notifySettings.include_history;
+      document.getElementById("setNotifyWebhookUrl").value = notifySettings.webhook_url || "";
+      document.getElementById("setNotifyWebhookType").value = notifySettings.webhook_type || "auto";
+      document.getElementById("setNotifyTelegramChatId").value = notifySettings.telegram_chat_id || "";
+      document.getElementById("setNotifySmtpHost").value = notifySettings.smtp_host || "";
+      document.getElementById("setNotifySmtpPort").value = notifySettings.smtp_port || "";
+      document.getElementById("setNotifySmtpTls").value = notifySettings.smtp_tls || "starttls";
+      document.getElementById("setNotifySmtpUsername").value = notifySettings.smtp_username || "";
+      // 密码从不回显：留空表示保持已保存的原值；显式清除由独立勾选框控制。
+      document.getElementById("setNotifySmtpPassword").value = "";
+      document.getElementById("setNotifySmtpPasswordClear").checked = false;
+      document.getElementById("setNotifySmtpPassword").placeholder = notifySettings.smtp_password_configured
+        ? t("已保存（留空保持不变）") : t("留空表示不设置密码");
+      document.getElementById("setNotifySmtpFrom").value = notifySettings.smtp_from || "";
+      document.getElementById("setNotifySmtpTo").value = notifySettings.smtp_to || "";
+      document.getElementById("setNotifyDedupMinutes").value = notifySettings.dedup_minutes || "";
+      document.getElementById("setNotifyTokenExpiryDays").value = notifySettings.token_expiry_days || "";
       var scheduler = status.scheduler || {};
       var labels = {};
       (settings.task_specs || []).forEach(function (spec) { labels[spec.kind] = t(spec.label || spec.kind); });

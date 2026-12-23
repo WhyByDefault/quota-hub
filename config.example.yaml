@@ -63,3 +63,21 @@ plugins:
       auto_tasks: false
       auto_raccoon_daily_grant: false
       auto_checkin_at: "10:00"
+      # 签到日报与异常告警通知（可选）：Webhook 或 SMTP 邮件。
+      # 未填写通道地址时不会产生任何外发请求；敏感字段（密码 / URL token）
+      # 不会在日志中明文输出，控制台回显只显示掩码。
+      # notify_webhook_url: "https://open.feishu.cn/open-apis/bot/v2/hook/CHANGE_ME"
+      # notify_webhook_type: "auto"   # auto / feishu / wecom / telegram / generic
+      # notify_telegram_chat_id: ""
+      # notify_smtp_host: "smtp.example.com"
+      # notify_smtp_port: 587
+      # notify_smtp_tls: "starttls"   # starttls / ssl / none
+      # notify_smtp_username: "bot@example.com"
+      # notify_smtp_password: "CHANGE_ME_SMTP_PASSWORD"
+      # notify_smtp_from: "bot@example.com"
+      # notify_smtp_to: "you@example.com"
+      # notify_daily_report: true
+      # notify_alerts: true
+      # notify_include_history: false
+      # notify_dedup_minutes: 60
+      # notify_token_expiry_days: 3
