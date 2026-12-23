@@ -240,8 +240,7 @@ func (s *Service) inspectCredentials(ctx context.Context, callbackID, authDir st
 	entries, err := hostbridge.ListAuths(ctx, callbackID, s.registry)
 	if err != nil {
 		report.add("credential", "credential_list_unavailable", "warning", "credentials", "检查宿主凭证清单是否可访问。")
-	}
-	if err == nil && len(entries) == 0 {
+	} else if len(entries) == 0 {
 		report.add("credential", "credentials_empty", "info", "credentials", "如需启用供应商，请先添加账号。")
 	}
 	dirs := map[string]bool{}

@@ -283,3 +283,23 @@ func writeDoctorFile(t *testing.T, path, content string, mode os.FileMode) {
 		t.Fatal(err)
 	}
 }
+
+func TestDoctorCredentialListFailureDoesNotReportEmpty(t *testing.T) {
+	service := newService(t)
+	const rawError = "synthetic-sensitive-host-error"
+	hostbridge.Configure(func(_ string, method string, _ any) (json.RawMessage, error) {
+		if method != pluginabi.MethodHostAuthList {
+			t.Fatalf("意外宿主调用：%s", method)
+		}
+		return json.RawMessage("[]"), errors.New(rawError)
+	})
+	t.Cleanup(func() { hostbridge.Configure(nil) })
+
+	report := doctorReport{}
+	active := service.inspectCredentials(context.Background(), "", "", time.Now(), &report)
+	report.summarize()
+	if len(active) != 0 || len(report.Issues) != 1 || report.Issues[0].Code != "credential_list_unavailable" ||
+		strings.Contains(report.Summary, "credentials_empty") || strings.Contains(report.Summary, rawError) {
+		t.Fatalf("读取失败时应只报告脱敏后的清单不可用：%+v", report.Issues)
+	}
+}

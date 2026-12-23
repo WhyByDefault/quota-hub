@@ -193,6 +193,7 @@ type State struct {
 	Checkin map[string]CheckinRecord `json:"checkin,omitempty"`
 	// CheckinHistory 按 CheckinHistoryKey 保存每个账号最近的签到执行记录（新→旧）。
 	CheckinHistory map[string][]CheckinHistoryEntry `json:"checkin_history,omitempty"`
+	QuotaHistory   QuotaHistory                     `json:"quota_history,omitempty"`
 	// DailyBonusSent 按 CheckinHistoryKey 记录最近一次「已上报每日活跃信标」的日期。
 	//
 	// 国际版签到走的是每日活跃信标：上游按天幂等，但热力图是异步聚合的，
@@ -374,6 +375,12 @@ func clone(state *State) State {
 	out.Checkin = make(map[string]CheckinRecord, len(state.Checkin))
 	for key, value := range state.Checkin {
 		out.Checkin[key] = value
+	}
+	if state.QuotaHistory != nil {
+		out.QuotaHistory = make(QuotaHistory, len(state.QuotaHistory))
+		for key, history := range state.QuotaHistory {
+			out.QuotaHistory[key] = append([]QuotaSample(nil), history...)
+		}
 	}
 	out.CheckinHistory = make(map[string][]CheckinHistoryEntry, len(state.CheckinHistory))
 	for key, history := range state.CheckinHistory {

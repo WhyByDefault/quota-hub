@@ -8,6 +8,7 @@ package admin
 
 import (
 	"encoding/json"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -101,4 +102,43 @@ func TestConsoleDiagnosticsControls(t *testing.T) {
 			t.Errorf("控制台缺少 %s", token)
 		}
 	}
+}
+
+func TestSummaryRoute(t *testing.T) {
+	service := newService(t)
+	for _, route := range service.Registration().Routes {
+		if route.Method != http.MethodGet || route.Path != "/plugins/freetier/summary" {
+			continue
+		}
+		request, err := json.Marshal(pluginapi.ManagementRequest{Method: route.Method, Path: "/v0/management" + route.Path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := service.Handle(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var envelope struct {
+			OK     bool
+			Result pluginapi.ManagementResponse
+		}
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if !envelope.OK || envelope.Result.StatusCode != http.StatusOK || envelope.Result.Headers.Get("Cache-Control") != "no-store" {
+			t.Fatalf("汇总接口响应异常：%s", raw)
+		}
+		var summary summaryPayload
+		if err := json.Unmarshal(envelope.Result.Body, &summary); err != nil {
+			t.Fatal(err)
+		}
+		if summary.SchemaVersion != 1 || summary.Accounts == nil || summary.QuotaTrends == nil ||
+			summary.AliasHits == nil || summary.Checkins.Latest == nil || summary.Checkins.Date == "" ||
+			len(summary.Accounts)+len(summary.QuotaTrends)+len(summary.AliasHits)+len(summary.Checkins.Latest) != 0 ||
+			summary.Checkins.Success+summary.Checkins.Failed+summary.Checkins.Skipped != 0 {
+			t.Fatalf("空状态契约不符：%s", envelope.Result.Body)
+		}
+		return
+	}
+	t.Fatal("未注册汇总路由")
 }

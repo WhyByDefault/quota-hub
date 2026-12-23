@@ -180,6 +180,65 @@ curl http://localhost:8317/v1/messages \
 
 Doctor 检查凭证解析、缺失和权限、Token 临期与已过期、混池图片能力和倍率（免费与非免费混合、最高倍率至少为最低倍率两倍、已知混合未知），以及无效别名、缓存与禁用键、宿主模板占位密钥。Token 窗口采用通知设置（默认 3 天）。`credentials[N]` 对应本插件宿主凭证清单的一基序号。体检读取宿主工作目录中的 `config.yaml` 与插件的 `state.json`。宿主配置使用其他路径时，会返回 `host_config_unavailable`。配置检查适用于模板中的块映射与标量列表，已经散列的管理密钥无法判断原文是否为占位值。文件检查覆盖宿主上报的凭证和配置声明的凭证目录。体检仅读取快照及凭证，单项异常以问题条目返回。响应省略密钥、凭证内容和底层读盘错误。
 
+#### 统一额度与调用归因 API
+
+`GET /v0/management/plugins/freetier/summary` 由 CPA 按现有管理 API 规则鉴权。读取账号及已有观测数据，无需触发上游查询。响应携带 `Cache-Control: no-store`。
+
+```json
+{
+  "schema_version": 1,
+  "accounts": [
+    {
+      "account_id": "9c13443eac0240046a98c11030b57be342db35618c3a35f33a192219bcebdc408",
+      "vendor_id": "workbuddyglobal",
+      "enabled": true,
+      "health": "active",
+      "token_expires_at": "2026-12-30T08:00:00Z",
+      "quota": {"observed_at":"2026-12-23T08:00:00Z","remaining":80,"total":100,"has_total":true,"unlimited":false}
+    }
+  ],
+  "checkins": {
+    "date": "2026-12-23",
+    "success": 1,
+    "failed": 0,
+    "skipped": 0,
+    "latest": [
+      {
+        "account_id": "9c13443eac0240046a98c11030b57be342db35618c3a35f33a192219bcebdc408",
+        "vendor_id": "workbuddyglobal",
+        "date": "2026-12-23",
+        "run_at": "2026-12-23T07:59:00Z",
+        "status": "success",
+        "credit": 20
+      }
+    ]
+  },
+  "quota_trends": [
+    {
+      "account_id": "9c13443eac0240046a98c11030b57be342db35618c3a35f33a192219bcebdc408",
+      "vendor_id": "workbuddyglobal",
+      "samples": [{"observed_at":"2026-12-23T08:00:00Z","remaining":80,"total":100,"has_total":true,"unlimited":false}]
+    }
+  ],
+  "alias_hits": [
+    {
+      "alias": "ds-v4.1-flash",
+      "attempts": 2,
+      "vendors": [
+        {"vendor_id":"traecn","attempts":1,"share":0.5,"success":1,"failed":0,"last_error_reason":""},
+        {"vendor_id":"workbuddyglobal","attempts":1,"share":0.5,"success":0,"failed":1,"last_error_reason":"rate_limited"}
+      ]
+    }
+  ]
+}
+```
+
+- `accounts` 覆盖当前可解析的插件账号，包括停用账号。`account_id` 是用于关联的派生标识。健康状态包括 `active`、`error`、`unavailable`、`expired`、`disabled` 和 `unknown`。未知到期时间和缺失额度读数返回 `null`。
+- `checkins` 按北京时间（UTC+8）统计当前账号今日已记录的执行结果，`already` 计为跳过。今日无历史时，使用账号的确认或待复核日期补计一次。此时及跨日清理后，最近日期可来自旧签到记录，`status` 为 `confirmed` 或 `pending_confirmation`，`run_at` 为 `null`。未记录的调度跳过无计数。
+- `quota_trends` 用现有控制台额度批查、CPA 额度查询和日报查询的成功读数。每账号保留最近 30 个有读数的 UTC 日期，每日最后一个读数入序列，时间从旧到新。读数沿用该账号的额度口径，`has_total` 表示上游提供了总额；`unlimited` 为真时忽略余额。不同供应商的余额各自展示。
+- `alias_hits` 以不区分大小写的已配置对外别名汇总已完成的供应商执行尝试。宿主换号重试会产生多次尝试，`share` 为相应供应商在该别名下的尝试占比（0 到 1）。准备阶段的拒绝与宿主取消的流不计入。错误仅保留最近一次失败的固定分类。统计只存在进程内，重启后清零，每个进程最多记录前 512 个命中的别名（最长 256 字节）。执行统计和汇总读取均无需写入 `state.json`，额度观察记录复用现有状态写盘窗口。
+- 空列表返回 `[]`。版本 1 只增加字段，保持现有字段的名称、类型和语义，破坏性变更会提升 `schema_version`。
+
 ### 4. 账号别名
 
 账号概览的「账号」列默认显示上游回传的昵称/邮箱，部分平台只给不可修改的默认昵称，多账号时很难分辨。点击该列的名称或 `✎` 图标即可设置自定义别名，编辑框会预填当前名称；展示顺序变为 **别名 → 上游昵称/邮箱 → 文件名 → 账号 ID**。留空保存、或填回原名称，都视为不设别名（直接清除记录、沿用上游名称），未设置别名时行为不变。

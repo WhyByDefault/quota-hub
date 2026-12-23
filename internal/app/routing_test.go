@@ -194,6 +194,30 @@ func TestRoutingRetryAfterRateLimit(t *testing.T) {
 			t.Fatalf("重试执行渠道 %q，期望 %q", result.Payload, want)
 		}
 	}
+	result := routingRPC[pluginapi.ManagementResponse](t, a, pluginabi.MethodManagementHandle,
+		pluginapi.ManagementRequest{Method: http.MethodGet, Path: "/v0/management/plugins/freetier/summary"})
+	var summary struct {
+		AliasHits []struct {
+			Alias    string
+			Attempts int
+			Vendors  []struct {
+				VendorID string `json:"vendor_id"`
+				Success  int
+				Failed   int
+			}
+		} `json:"alias_hits"`
+	}
+	if err := json.Unmarshal(result.Body, &summary); err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.AliasHits) != 1 || summary.AliasHits[0].Alias != req.Model || summary.AliasHits[0].Attempts != 2 {
+		t.Fatalf("重试归因不符：%s", result.Body)
+	}
+	vendors := summary.AliasHits[0].Vendors
+	if len(vendors) != 2 || vendors[0].VendorID != "workbuddycn" || vendors[0].Success != 1 ||
+		vendors[1].VendorID != "workbuddyglobal" || vendors[1].Failed != 1 {
+		t.Fatalf("供应商归因不符：%s", result.Body)
+	}
 }
 
 func TestRoutingImageMarkerAndExclusions(t *testing.T) {

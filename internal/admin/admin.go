@@ -94,6 +94,8 @@ type Service struct {
 	quotaMu    sync.RWMutex
 	quotaCache map[string]quotaResult
 
+	aliasStats aliasExecutionStats
+
 	// quotaRunMu 保护 quotaRun：非 nil 表示有一轮额度查询正在后台执行。
 	// 页面刷新会取消自己的管理 RPC，但后台这一轮要照常跑完（见 quota.go）。
 	quotaRunMu sync.Mutex
@@ -126,6 +128,7 @@ func (s *Service) managementRoutes(prefix string) []pluginapi.ManagementRoute {
 	routes := []pluginapi.ManagementRoute{
 		{Method: "GET", Path: prefix + "/clients/export", Description: "导出启用模型别名的客户端配置。"},
 		{Method: "GET", Path: prefix + "/doctor", Description: "只读检查凭证、模型池和配置。"},
+		{Method: "GET", Path: prefix + "/summary", Description: "账号、签到、额度趋势与别名调用汇总。"},
 		{Method: "GET", Path: prefix + "/status", Description: "账号、额度与任务状态概览。"},
 		{Method: "GET", Path: prefix + "/vendors", Description: "列出已启用的供应商（供添加账号下拉与分组展示）。"},
 		{Method: "POST", Path: prefix + "/checkin", Description: "对指定或全部账号执行签到。"},
@@ -184,6 +187,9 @@ func (s *Service) Handle(request []byte) ([]byte, error) {
 
 	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, "/doctor"):
 		return core.OKEnvelope(s.handleDoctor(rpc))
+
+	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, "/summary"):
+		return core.OKEnvelope(s.summaryResponse(rpc))
 
 	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, "/status"):
 		return core.OKEnvelope(JSONResponse(http.StatusOK, s.buildStatusPayload(rpc)))
