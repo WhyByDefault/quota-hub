@@ -15,12 +15,12 @@
 - 复用宿主 Anthropic `/v1/messages`、OpenAI `/v1/chat/completions` 与 OpenAI `/v1/responses` 接口，无需额外部署独立网关
 - CPA 插件 ABI/API 契约对齐 v8.1.27（Schema 13）；注册时按宿主版本协商，保留旧 schema 的降级路径
 - 支持 9 个供应商体系、15 个国内外免费额度供应商实例（含 AutoClaw 国内/国际与小浣熊），凭证严格按供应商隔离，账号数量不设上限
-- 所有渠道的模型清单均从上游动态获取，不展示本地编造的模型；模型缓存持久化在 `state.json` 中供回读与兜底（但 CodeArts 开启 `codearts_credit_enabled` 积分通道时，按凭证注册模型探测失败不回退旧缓存），手动刷新直连上游；支持自定义模型别名与跨供应商同名模型自动负载均衡/故障转移
+- 各渠道模型清单默认从上游动态发现，不展示本地编造的模型（`extra_models` 可额外注册用户指定的模型名）；模型缓存持久化在 `state.json` 中供回读与兜底（但 CodeArts 开启 `codearts_credit_enabled` 积分通道时，按凭证注册模型探测失败不回退旧缓存），手动刷新直连上游；支持自定义模型别名与跨供应商同名模型自动负载均衡/故障转移
 - 控制台计费信息仅显示渠道模型目录提供的真实倍率/档位；零倍率标为免费，未提供的标为未知。模型目录自动复用 3 分钟，手动刷新直连上游，不用额度接口推算价格
 - 内嵌单页 Web 控制台：支持 OAuth 设备/网页授权、短信验证码登录、本地回调粘贴、手动填写凭证（原生凭证 JSON / API Key）、账号别名、批量启停删除、额度可视化、签到、模型启停与设置（日志统一走宿主官方页）
 - 控制台账号视图按渠道分页（全部 / 各供应商，带账号数），行高紧凑，窄屏操作按钮按语义分组
-- 请求体以透传为主，不额外注入无关业务提示词；按上游协议兼容与统计需要做必要的参数与消息归一化（例如 WorkBuddy 的流式、`stream_options.include_usage` 补齐、角色/工具调用、`thinking`/`reasoning_effort`/`reasoning_summary`/`reasoning_content` 等思考参数归一与客户端身份句归一，CodeArts 的模型名大小写归一与 `max_tokens` 上限裁剪）
-- 支持每日自动签到、每日自动任务与 Token 自动续期保活（签到记录只保留当天，跨天自动清空）
+- 请求体以透传为主，不额外注入无关业务提示词；按上游协议兼容与统计需要做必要的参数与消息归一化（例如 WorkBuddy 的流式、仅在 `stream_options` 整个缺失时补齐 `include_usage`、角色/工具调用、`thinking`/`reasoning_effort`/`reasoning_summary`/`reasoning_content` 等思考参数归一与客户端身份句归一，CodeArts 的模型名大小写归一与 `max_tokens` / `max_completion_tokens` 上限裁剪）
+- 支持每日自动签到、每日自动任务与 Token 自动续期保活（签到历史仅保留当天记录，在服务启动时与同账号写入新记录时裁剪跨天条目；常驻进程跨天且无新签到期间，管理接口读取时仍可能显示旧记录）
 - 一键任务遇上游 429 立即收尾：剩余任务记成「已跳过」而不是逐条失败，并给该账号记 10 分钟冷却，冷却期内重跑直接跳过
 - 不在宿主面板注册 OAuth 登录项：插件不出现在 CLIProxyAPI「OAuth 登录」列表里，加账号与登录一律走插件控制台
 - 纯 Go 标准库实现，零第三方运行时依赖
@@ -49,7 +49,7 @@
 
 ### 方式一：源码编译（当前推荐）
 
-CPA v8.1.27 的插件宿主使用 Go 1.26.10；Go 动态插件需用匹配的 Go 工具链构建。可使用仓库内置的 Docker 构建脚本 `./scripts/build.sh`（依赖 Docker，内部经 `./scripts/godocker.sh` 使用 `golang:1.26.10` Debian glibc 镜像测试并构建，禁止使用 Alpine musl），或在本机具备 Go 1.26.10 与 C 编译器（启用 `CGO_ENABLED=1`）时直接执行 `go build -buildmode=c-shared`：
+CPA v8.1.27 的插件宿主使用 Go 1.26 系列（官方镜像 `eceasy/cli-proxy-api:v8.1.27` 实际以 Go 1.26.12 构建）；插件固定使用同系列的 Debian glibc 镜像 `golang:1.26.10` 构建，与宿主通过 C ABI 通信，补丁号差异不影响加载。可使用仓库内置的 Docker 构建脚本 `./scripts/build.sh`（依赖 Docker，内部经 `./scripts/godocker.sh` 使用 `golang:1.26.10` Debian glibc 镜像测试并构建，禁止使用 Alpine musl），或在本机具备 Go 1.26.10 与 C 编译器（启用 `CGO_ENABLED=1`）时直接执行 `go build -buildmode=c-shared`。Dockerfile 与 CI 对齐使用 `-trimpath` 与可选 `-X main.pluginVersion`，`scripts/build.sh` 目前只传 `-s -w`：
 
 ```bash
 git clone https://github.com/WhyByDefault/quota-hub.git
@@ -86,10 +86,10 @@ cp config.example.yaml config.yaml
 docker compose up --build -d
 ```
 
-- **构建与运行分离**：`Dockerfile` 用与宿主匹配的 Debian glibc 镜像 `golang:1.26.10` 编译 `freetier.so`，由一次性服务 `freetier-plugin` 写入共享卷后挂载给 `cli-proxy-api`；运行时镜像固定为上游官方 `eceasy/cli-proxy-api:v8.1.27`（ABI 对齐 Schema 13），本仓库不合并 CPA 源码。需要注入发行版本号时可在构建前设置环境变量 `FREETIER_PLUGIN_VERSION`（对应 `-X main.pluginVersion`）。
-- **仅本机可访问**：端口映射固定为 `127.0.0.1:8317:8317`。Docker bridge 转发后请求来源不是 `127.0.0.1`，因此模板设置 `management.allow-remote: true` 让插件控制台能调用管理接口；管理接口仍强制校验 `secret-key`，**启动前务必替换占位密钥**。如需局域网访问请自行评估后调整映射与鉴权，不建议直接暴露公网。
+- **构建与运行分离**：`Dockerfile` 用与宿主同在 Go 1.26 系列的 Debian glibc 镜像 `golang:1.26.10` 编译 `freetier.so`（只 COPY 编译必需的 `go.mod`、`main.go`、`cgo.go`、`cpasdk/`、`internal/`，不发送整个仓库上下文），由一次性服务 `freetier-plugin` 写入共享卷后挂载给 `cli-proxy-api`；运行时镜像固定为上游官方 `eceasy/cli-proxy-api:v8.1.27`（ABI 对齐 Schema 13），本仓库不合并 CPA 源码。需要注入发行版本号时可在构建前设置环境变量 `FREETIER_PLUGIN_VERSION`（对应 `-X main.pluginVersion`）；注意一次性构建服务每次重跑都会覆盖共享卷中的产物，已运行的 CPA 实例更新 `VERSION` 后需重启/重建 CPA 容器才能生效（如 `docker compose up -d --force-recreate cli-proxy-api`，或先 `down` 再 `up`）。
+- **仅本机可访问**：端口映射固定为 `127.0.0.1:8317:8317`。Docker bridge 转发后请求来源不是 `127.0.0.1`，因此模板设置 `management.allow-remote: true` 让插件控制台能调用管理接口；管理接口仍强制校验 `secret-key`，**启动前务必替换占位密钥**。注意 Docker Engine 28.0.0 之前的版本，同网段其他主机仍可能访问发布到 localhost 的端口，建议使用 Docker Engine 28.0.0+ 或自行限制访问范围。如需局域网访问请自行评估后调整映射与鉴权，不建议直接暴露公网。
 - **挂载与持久化**：`./config.yaml` 以单文件可写方式挂载（CPA 启动时会原地回写生成的 `server-id` 与 `management.secret-key` 的 bcrypt 哈希，务必先由模板复制为真实文件）；`./freetier/auths` 挂到 `/data/auths`（凭证目录与 `main.log`），`./freetier/freetier` 挂到 `/data/freetier`（插件 `state_dir`）。这些运行时文件与 `freetier/` 目录均已加入 `.gitignore`。
-- **本地验收**：`curl http://127.0.0.1:8317/healthz`、`curl -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8317/v0/resource/plugins/freetier/console`、`curl -H "Authorization: Bearer <access.api-keys>" http://127.0.0.1:8317/v1/models`；插件加载日志见 `docker compose logs -f cli-proxy-api` 与 `freetier/auths/logs/main.log`。模板默认关闭 `auto_checkin` / `auto_tasks` / `auto_raccoon_daily_grant`，且不包含任何真实账号，不会自动访问上游；需要时再在控制台或 `config.yaml` 中开启。
+- **本地验收**：`curl http://127.0.0.1:8317/healthz`、`curl -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8317/v0/resource/plugins/freetier/console`、`curl -H "Authorization: Bearer <access.api-keys>" http://127.0.0.1:8317/v1/models`；插件加载日志见 `docker compose logs -f cli-proxy-api` 与 `freetier/auths/logs/main.log`。模板默认关闭 `auto_checkin` / `auto_tasks` / `auto_raccoon_daily_grant`，且不包含任何真实账号，插件不会发起自动签到/自动任务、也不会访问任何供应商接口（CPA 宿主默认仍可能同步管理面板资源）；需要时再在控制台或 `config.yaml` 中开启。
 - **停止与清理**：`docker compose down` 停止并移除本项目容器（`./config.yaml` 与 `./freetier/` 下的运行数据保留，按需自行删除）；`docker compose down -v` 会额外删除插件产物共享卷。`docker compose up --build -d` 重新构建并启动即可。
 
 ## 使用方法
@@ -173,7 +173,7 @@ package main / cgo        C ABI 入口（main.go / cgo.go）
        ├─ internal/tasks    供应商无关的任务目录、排程、队列与执行引擎
        ├─ internal/auth     账号枚举/去重/批量执行/额度格式化 + 登录会话登记
        ├─ internal/catalog  模型快照落盘辅助包（当前仅由 internal/app/config.go 调用 Configure；实际模型缓存持久化走 state.json）
-       ├─ internal/vendors/<name>   供应商协议与适配层（单包，文件名封闭白名单）
+       ├─ internal/vendors/<name>   供应商协议与适配层（单包，目录名须以小写字母开头、仅含小写字母/数字，文件名封闭白名单）
        │    ├─ adapter.go           [必备] core.Vendor 实现 + Instances/Configure/Match + ConfigFields
        │    ├─ chat.go              [必备] 协议端点/签名/请求头/载荷加工/传输/Chat/ChatStream/SSE
        │    ├─ credential.go        [必备] 凭证解析/归属判定/存储 JSON 合并/设备身份/凭证辅助（不直接调用宿主写回；续期写回由 internal/tasks + internal/app 编排，登录/导入/启停保存由 internal/admin 负责）
@@ -188,7 +188,7 @@ package main / cgo        C ABI 入口（main.go / cgo.go）
        └─ internal/core            供应商无关契约（Vendor、能力接口、注册表、凭证、错误分类）
 ```
 
-- 供应商包只允许依赖 `catalog`（模型快照）+ `core`（契约）+ `hostbridge`（宿主通信）+ `logger`（日志），多一个都不行。
+- 供应商包的生产代码只允许内部 import `catalog`（模型快照）+ `core`（契约）+ `hostbridge`（宿主通信）+ `logger`（日志），多一个都不行；标准库与 `cpasdk` 仍可用，`tests/integration` 与 `tests/live` 允许按需直接导入内部包做集成测试。
 - `internal/core` 只依赖 `cpasdk` 与标准库；`internal/app` 是最上层，且只有 `internal/app/vendors.go` 可以 import 具体供应商。
 - 新增内部包必须显式声明分层边界（`layerRules` / `internalPackages`）。
 - 根包（C ABI）的单测与源码同目录（`cgo_test.go`；宿主内存 / 只读页用例在 POSIX 上的 `cgo_hostbuffer_test.go`），不放进 `tests/`。

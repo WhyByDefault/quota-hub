@@ -4,7 +4,7 @@
 
 ## 运行时与当前代码标识符
 
-- 工具链：Go `1.26.10`、`CGO_ENABLED=1`、无 `go.sum`（禁止引入第三方运行时依赖）。
+- 工具链：Go `1.26.10`、`CGO_ENABLED=1`、无 `go.sum`（禁止引入第三方运行时依赖）。CPA v8.1.27 官方镜像实际以 Go `1.26.12` 构建，插件固定用同系列 Debian glibc 镜像 `golang:1.26.10` 构建，通过 C ABI 通信，补丁号差异不影响加载。
 - 代码标识符尚未随项目改名，修改文档或代码时严格保持现状：
   - 插件 ID / Provider Key：`freetier`（`internal/core/vendor.go`、`internal/app/main.go`）
   - 状态目录环境变量：`FREETIER2API_PLUGIN_HOME`（默认依次回退至 `~/.cli-proxy-api/freetier`（若存在 `~/.cli-proxy-api`）、`~/.freetier-plugin`，用户主目录不可用时回退至 `os.TempDir()/.freetier-plugin`，见 `internal/admin/config.go`）
@@ -26,7 +26,7 @@ go build -buildmode=c-shared -o /dev/null .
 
 ## 构建与平台约束
 
-- 容器构建固定使用 Debian glibc 镜像 `golang:1.26.10`（见 `scripts/godocker.sh`、`scripts/build.sh`）；禁止使用 Alpine musl（宿主 CPA 为 Debian glibc，musl 产出的 `.so` 会因缺少 `libc.musl-*.so` 而 `dlopen` 失败）。
+- 容器构建固定使用 Debian glibc 镜像 `golang:1.26.10`（见 `scripts/godocker.sh`、`scripts/build.sh`）；禁止使用 Alpine musl（宿主 CPA 为 Debian glibc，musl 产出的 `.so` 会因缺少 `libc.musl-*.so` 而 `dlopen` 失败）。`Dockerfile` 只复制编译必需输入（`go.mod`、`main.go`、`cgo.go`、`cpasdk/`、`internal/`），禁止 `COPY . .` 把整个仓库上下文送入 builder。
 - Linux CI 构建矩阵固定钉在 `ubuntu-24.04`：`ubuntu-latest`（26.04）的 gcc 会为 `runtime/cgo` 编译出 AVX 指令，导致产物在无 AVX 的旧 x86-64 CPU 上加载即 `SIGILL`（`CC`/`CGO_CFLAGS` 无法覆盖）。
 
 ## 架构强守卫
@@ -34,12 +34,12 @@ go build -buildmode=c-shared -o /dev/null .
 权威规则见 `tests/architecture_test.go`，以下约束均由单测强制拦截：
 
 - **内部包白名单与分层边界**：`internal/` 一级目录必须在 `internalPackages` 登记；除组合根 `app` 与供应商容器 `vendors`（由各 `vendors/<name>` 条目在 `layerRules` 逐一声明并经 `TestEveryVendorHasLayerRule` 反向校验）外，其余内部包须与 `layerRules` 双向同步。
-- **供应商单包封闭白名单**（`internal/vendors/<name>`，目录名小写字母/数字，package 名与目录名一致，禁止子包与符号链接）：
+- **供应商单包封闭白名单**（`internal/vendors/<name>`，目录名须以小写字母开头、仅含小写字母/数字，package 名与目录名一致，禁止子包与符号链接）：
   - 6 个必备文件：`adapter.go`、`chat.go`、`credential.go`、`models.go`、`errors.go`、`login.go`（所有登录渠道合并在唯一的 `login.go`，禁止 `login_*.go`）。
   - 3 个可选文件：`tasks.go`、`clientid.go`、`trials.go`。
   - 测试放同目录 `*_test.go`；静态资源放 `assets/` 且与 `//go:embed` 双向匹配。
 - **供应商依赖与注册**：
-  - 供应商包 `allowlist` 严格限定为 `catalog`、`core`、`hostbridge`、`logger`；禁止跨供应商 import。
+  - 供应商包的生产代码内部 `import` 白名单严格限定为 `catalog`、`core`、`hostbridge`、`logger`；禁止跨供应商 import；标准库与 `cpasdk` 仍可用；`tests/integration` 与 `tests/live` 允许按需直接导入内部包做集成测试。
   - `internal/app/vendors.go` 是全库唯一允许 import 具体供应商并在 `BuiltinFactories` 注册的组合根。
   - 供应商禁止直接调用宿主凭证写回接口（源码不得出现 `MethodHostAuthSave`、`MethodAuthSave`、`host.auth.save`）；续期刷新只实现 `core.Refresher`，由 `internal/tasks` + `internal/app` 统一编排写回，而登录、手动导入与启停等凭证保存由 `internal/admin` 处理。
 - **底层与测试布局**：
