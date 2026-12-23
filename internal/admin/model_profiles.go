@@ -196,6 +196,10 @@ func (r modelProfileRules) exclusions(model profileModel, rate float64, known bo
 	return hits
 }
 
+func modelPool(model profileModel, rate float64) profilePool {
+	return profilePool{model.short, rate, model.SupportsImages, model.SupportsTool}
+}
+
 func (c *Catalog) profileModelsLocked(active map[string]bool) []profileModel {
 	var models []profileModel
 	seen := map[string]bool{}
@@ -208,6 +212,9 @@ func (c *Catalog) profileModelsLocked(active map[string]bool) []profileModel {
 		seen[aliasScopedKey(vendor, id)] = true
 		item.ID, item.VendorID = id, vendor
 		slug := profileName(vendor, id)
+		if rate, known := profileRate(item.Credits); slug == "hy4flash" && known && rate == 0 {
+			slug = "hy4flash-free"
+		}
 		models = append(models, profileModel{
 			CachedModel: item, key: c.registry.ModelKeyFor(vendor, id), aliasKey: aliasScopedKey(vendor, id),
 			slug: slug, short: core.FirstNonEmpty(minimalModelNames[slug], slug),
@@ -288,9 +295,6 @@ func (c *Catalog) profilePlanLocked(current state.State, models []profileModel, 
 			continue
 		}
 		rate, known := profileRate(model.Credits)
-		if model.slug == "hy4flash" && known && rate == 0 {
-			model.slug, model.short = "hy4flash-free", "hy4flash-free"
-		}
 		if hits := rules.exclusions(model, rate, known); len(hits) != 0 {
 			disable(model, hits)
 			continue
@@ -299,11 +303,11 @@ func (c *Catalog) profilePlanLocked(current state.State, models []profileModel, 
 			if !known {
 				rate = math.Inf(1)
 			}
-			key := profilePool{model.short, rate, model.SupportsImages, model.SupportsTool}
+			key := modelPool(model, rate)
 			groups[key] = append(groups[key], model)
 		}
 	}
-	c.poolProfileModels(models, groups, canonical, aliases, owned, &diff, rules.Profile == "minimal", disable)
+	c.poolProfileModels(models, groups, baseDisabled, canonical, aliases, owned, &diff, rules.Profile == "minimal", disable)
 	slices.Sort(owned.Disabled)
 
 	beforeDisabled := c.disabledSetLocked(current.DisabledModels)
@@ -353,15 +357,24 @@ func (c *Catalog) profilePlanLocked(current state.State, models []profileModel, 
 	return diff, aliases, keys, owned
 }
 
-func (c *Catalog) poolProfileModels(models []profileModel, groups map[profilePool][]profileModel, canonical, aliases map[string]string,
+func (c *Catalog) poolProfileModels(models []profileModel, groups map[profilePool][]profileModel, baseDisabled map[string]bool, canonical, aliases map[string]string,
 	owned *state.ModelProfileState, diff *modelProfileDiff, minimal bool, disable func(profileModel, []string)) {
 	byName := map[string][]profilePool{}
 	for group := range groups {
 		byName[group.name] = append(byName[group.name], group)
 	}
-	savedAliases := map[string]bool{}
-	for _, alias := range canonical {
-		savedAliases[strings.ToLower(strings.TrimSpace(alias))] = true
+	savedAliases := map[string][]string{}
+	modelsByAliasKey := map[string]profileModel{}
+	for _, model := range models {
+		modelsByAliasKey[model.aliasKey] = model
+	}
+	for key, alias := range canonical {
+		name := strings.ToLower(strings.TrimSpace(alias))
+		savedAliases[name] = append(savedAliases[name], key)
+	}
+	addAlias := func(model profileModel, alias string) {
+		aliases[model.aliasKey], canonical[model.aliasKey], owned.Aliases[model.aliasKey] = alias, alias, alias
+		diff.Hits = append(diff.Hits, modelProfileHit{model.key, "pool"})
 	}
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
 		pools := byName[name]
@@ -369,7 +382,8 @@ func (c *Catalog) poolProfileModels(models []profileModel, groups map[profilePoo
 			return cmp.Or(cmp.Compare(a.rate, b.rate), cmp.Compare(len(groups[b]), len(groups[a])),
 				cmp.Compare(groups[a][0].aliasKey, groups[b][0].aliasKey))
 		})
-		if savedAliases[name] {
+		if keys := savedAliases[name]; len(keys) != 0 {
+			c.extendManualProfilePool(models, modelsByAliasKey, pools, groups, baseDisabled, canonical, keys, diff, minimal, addAlias, disable)
 			continue
 		}
 		for _, group := range pools {
@@ -397,8 +411,7 @@ func (c *Catalog) poolProfileModels(models []profileModel, groups map[profilePoo
 				continue
 			}
 			for _, model := range chosen {
-				aliases[model.aliasKey], canonical[model.aliasKey], owned.Aliases[model.aliasKey] = name, name, name
-				diff.Hits = append(diff.Hits, modelProfileHit{model.key, "pool"})
+				addAlias(model, name)
 			}
 			diff.Merged += len(chosen) - 1
 			if minimal {
@@ -411,6 +424,60 @@ func (c *Catalog) poolProfileModels(models []profileModel, groups map[profilePoo
 				}
 			}
 			break
+		}
+	}
+}
+
+// extendManualProfilePool 仅扩展可验证且已有可见模型的手动池。
+func (c *Catalog) extendManualProfilePool(models []profileModel, modelsByAliasKey map[string]profileModel, pools []profilePool,
+	groups map[profilePool][]profileModel, baseDisabled map[string]bool, canonical map[string]string, keys []string,
+	diff *modelProfileDiff, minimal bool, addAlias func(profileModel, string), disable func(profileModel, []string)) {
+	vendors := map[string]bool{}
+	var anchor profilePool
+	var alias string
+	compatible, visible := true, false
+	for _, key := range keys {
+		vendor, _, _ := strings.Cut(key, ":")
+		vendors[vendor] = true
+		model, found := modelsByAliasKey[key]
+		rate, known := profileRate(model.Credits)
+		group := modelPool(model, rate)
+		if !found || model.extra || !known || group.name != pools[0].name || (alias != "" && (anchor != group || alias != strings.TrimSpace(canonical[key]))) {
+			compatible = false
+			break
+		}
+		anchor, alias = group, strings.TrimSpace(canonical[key])
+		visible = visible || (model.active && !baseDisabled[model.ID] && !baseDisabled[model.key])
+	}
+	if compatible && visible {
+		for _, model := range models {
+			existing := strings.TrimSpace(canonical[model.aliasKey])
+			rate, known := profileRate(model.Credits)
+			if model.active && !model.extra && !baseDisabled[model.ID] && !baseDisabled[model.key] &&
+				existing != "" && !strings.EqualFold(existing, alias) && known && modelPool(model, rate) == anchor {
+				diff.Hits = append(diff.Hits, modelProfileHit{model.key, "manual_alias_preserved"})
+			}
+		}
+	}
+
+	for _, group := range pools {
+		for _, model := range groups[group] {
+			switch {
+			case compatible && visible && group != anchor && minimal:
+				disable(model, []string{"minimal_pool"})
+			case !compatible || !visible || group != anchor:
+				diff.Hits = append(diff.Hits, modelProfileHit{model.key, "manual_pool_mismatch"})
+			case vendors[model.VendorID] || c.aliasConflictsLocked(model.VendorID, model.ID, alias) != "" ||
+				slices.ContainsFunc(models, func(other profileModel) bool {
+					return other.aliasKey != model.aliasKey && ((other.VendorID == model.VendorID && strings.EqualFold(other.ID, alias)) ||
+						strings.EqualFold(c.taggedModelID(other.VendorID, other.ID), alias))
+				}):
+				diff.Hits = append(diff.Hits, modelProfileHit{model.key, "alias_conflict"})
+			default:
+				vendors[model.VendorID] = true
+				addAlias(model, alias)
+				diff.Merged++
+			}
 		}
 	}
 }
@@ -461,11 +528,14 @@ func (s *Service) handleModelProfile(req pluginapi.ManagementRequest, action str
 		switch {
 		case errors.Is(err, state.ErrNoModelProfileBackup):
 			return modelProfileError(http.StatusConflict, err.Error())
+		case errors.Is(err, state.ErrMissingModelProfileBackup), errors.Is(err, state.ErrInvalidModelProfileBackup),
+			errors.Is(err, state.ErrModelProfileBackupVersion):
+			return modelProfileError(http.StatusInternalServerError, err.Error())
 		case err != nil:
 			return modelProfileError(http.StatusInternalServerError, "无法读取快照或写入模型状态")
 		}
 		manager.reloadModelSettingsLocked(manager.store.Snapshot())
-		return JSONResponse(http.StatusOK, map[string]any{"ok": true, "restart_pending": true})
+		return JSONResponse(http.StatusOK, map[string]any{"ok": true, "restart_pending": true, "can_rollback": canRollbackModelProfile(manager.store.Snapshot())})
 	}
 	body, err := decodeRequest[modelProfileRequest](req.Body)
 	if err != nil {
@@ -485,7 +555,7 @@ func (s *Service) handleModelProfile(req pluginapi.ManagementRequest, action str
 		current := manager.store.Snapshot()
 		diff, _, _, _ := manager.profilePlanLocked(current, models, rules)
 		return JSONResponse(http.StatusOK, map[string]any{
-			"ok": true, "diff": diff, "rules": rules, "can_rollback": current.ModelProfile != nil && current.ModelProfile.Backup != "",
+			"ok": true, "diff": diff, "rules": rules, "can_rollback": canRollbackModelProfile(current),
 		})
 	}
 	var diff modelProfileDiff
@@ -510,7 +580,11 @@ func (s *Service) handleModelProfile(req pluginapi.ManagementRequest, action str
 	if changed {
 		manager.reloadModelSettingsLocked(current)
 	}
-	return JSONResponse(http.StatusOK, map[string]any{"ok": true, "diff": diff, "changed": changed, "restart_pending": current.RestartPending})
+	return JSONResponse(http.StatusOK, map[string]any{"ok": true, "diff": diff, "changed": changed, "restart_pending": current.RestartPending, "can_rollback": canRollbackModelProfile(current)})
+}
+
+func canRollbackModelProfile(current state.State) bool {
+	return current.ModelProfile != nil && current.ModelProfile.Backup != ""
 }
 
 func modelProfileError(status int, message string) pluginapi.ManagementResponse {
