@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -95,10 +96,14 @@ func (a *App) pickRoute(rpc pluginapi.SchedulerPickRequest) pluginapi.SchedulerP
 		lowest = min(lowest, channel.cost)
 	}
 	if len(eligible) == 0 && other == 0 && imageExcluded {
+		// CPA 的 Claude 处理器只保留 error.type 和 message，Responses 使用 error.code。
+		body, _ := json.Marshal(map[string]map[string]string{"error": {
+			"type": imageUnavailableCode, "code": imageUnavailableCode, "message": imageUnavailableMessage,
+		}})
 		return pluginapi.SchedulerPickResponse{
 			Handled: true, Reject: true, RejectCode: imageUnavailableCode,
 			RejectReason: imageUnavailableMessage, RejectHTTPStatus: http.StatusBadRequest,
-			RejectBody: core.ErrorEnvelope(imageUnavailableCode, imageUnavailableMessage),
+			RejectBody: body,
 		}
 	}
 	if cfg.CostPriorityRouting {
@@ -168,7 +173,7 @@ func (a *App) handleRoutingAfterAuth(request []byte) ([]byte, error) {
 func hasImageInput(body []byte) bool {
 	var payload struct {
 		Messages imageList[imageMessage]
-		Input    imageList[imageMessage]
+		Input    imageList[responsesImageItem]
 		Contents imageList[geminiImageContent]
 	}
 	if json.Unmarshal(body, &payload) != nil {
@@ -206,11 +211,90 @@ func (images *imageList[T]) UnmarshalJSON(raw []byte) error {
 type imageMessage struct {
 	imagePart
 	Content imageList[imageBlock]
-	Output  imageList[imageBlock]
 }
 
 func (m imageMessage) isImage() bool {
-	return m.imagePart.isImage() || bool(m.Content) || bool(m.Output)
+	return m.imagePart.isImage() || bool(m.Content)
+}
+
+type responsesImageItem struct {
+	imageMessage
+	Output json.RawMessage
+}
+
+func (item responsesImageItem) isImage() bool {
+	if item.imageMessage.isImage() {
+		return true
+	}
+	if item.Type != "function_call_output" && item.Type != "custom_tool_call_output" {
+		return false
+	}
+	if len(item.Output) == 0 {
+		return false
+	}
+	if item.Output[0] != '"' {
+		var blocks imageList[imageBlock]
+		return json.Unmarshal(item.Output, &blocks) == nil && bool(blocks)
+	}
+	var output string
+	return json.Unmarshal(item.Output, &output) == nil && stringifiedToolHasImage(output)
+}
+
+// CPA 只展开全部由合法文本、图片块组成且至少包含一张图片的字符串化数组。
+// 其它 JSON 是普通工具文本，不递归搜索业务字段。
+func stringifiedToolHasImage(output string) bool {
+	output = strings.Trim(output, " \t\r\n")
+	if !strings.HasPrefix(output, "[") || !strings.HasSuffix(output, "]") {
+		return false
+	}
+	var parts []map[string]any
+	if json.Unmarshal([]byte(output), &parts) != nil {
+		return false
+	}
+	found := false
+	for _, part := range parts {
+		switch part["type"] {
+		case "text", "input_text", "output_text":
+			if _, ok := part["text"].(string); !ok {
+				return false
+			}
+		case "image_url", "input_image":
+			fields, key := part, "image_url"
+			if part["type"] == "image_url" {
+				fields, _ = part["image_url"].(map[string]any)
+				key = "url"
+			}
+			raw, _ := fields[key].(string)
+			if !usableToolImageURL(strings.TrimSpace(raw)) {
+				return false
+			}
+			if detail, ok := fields["detail"]; ok {
+				value, _ := detail.(string)
+				switch strings.ToLower(strings.TrimSpace(value)) {
+				case "auto", "low", "high", "original":
+				default:
+					return false
+				}
+			}
+			found = true
+		default:
+			return false
+		}
+	}
+	return found
+}
+
+func usableToolImageURL(raw string) bool {
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+		return false
+	}
+	if len(raw) >= 5 && strings.EqualFold(raw[:5], "data:") {
+		header, payload, _ := strings.Cut(raw[5:], ",")
+		mime, _, _ := strings.Cut(header, ";")
+		return strings.TrimSpace(payload) != "" && len(mime) > len("image/") && strings.HasPrefix(strings.ToLower(mime), "image/")
+	}
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
 }
 
 type imageBlock struct {

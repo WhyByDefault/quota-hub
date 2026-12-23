@@ -233,9 +233,9 @@ func TestRoutingImageMarkerAndExclusions(t *testing.T) {
 		t.Fatalf("纯文本池没有明确拒绝图片：%#v", got)
 	}
 	var body struct {
-		Error struct{ Code, Message string }
+		Error struct{ Code, Type, Message string }
 	}
-	if err := json.Unmarshal(got.RejectBody, &body); err != nil || body.Error.Code != "image_input_unsupported" || body.Error.Message != imageUnavailableMessage {
+	if err := json.Unmarshal(got.RejectBody, &body); err != nil || body.Error.Code != "image_input_unsupported" || body.Error.Type != imageUnavailableCode || body.Error.Message != imageUnavailableMessage {
 		t.Fatalf("图片拒绝响应缺少结构化错误：%s (%v)", got.RejectBody, err)
 	}
 	req.Candidates = append(slices.Clone(req.Candidates), pluginapi.SchedulerAuthCandidate{ID: "elsewhere", Provider: "other"})
@@ -382,6 +382,7 @@ func TestHasImageInput(t *testing.T) {
 	for _, input := range []string{
 		testImageBody,
 		`{"input":[{"type":"message","content":[{"type":"input_image","file_id":"file-test"}]}]}`,
+		`{"input":[{"type":"function_call_output","output":[{"type":"input_image","image_url":"https://example.test/image.png"}]}]}`,
 		`{"messages":[{"content":[{"type":"tool_result","content":"text"},{"type":"image","source":{"type":"base64","data":"AA=="}}]}]}`,
 		`{"messages":[{"content":[{"type":"tool_result","content":[{"type":"image"}]}]}]}`,
 		`{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","data":"AA=="}}]}]}`,
@@ -414,6 +415,37 @@ func TestRoutingCostUnknownValues(t *testing.T) {
 	for _, raw := range []string{"0.00X", "0.00×", "免费"} {
 		if got := routingCost(raw); got != freeRouteCost {
 			t.Errorf("routingCost(%q) = %v, want free", raw, got)
+		}
+	}
+}
+
+func TestRoutingStringifiedToolOutput(t *testing.T) {
+	a, candidates := routingTestApp(t)
+	const image = `{"type":"input_image","image_url":"data:image/png;base64,AA==","detail":"original"}`
+	for _, tc := range []struct {
+		kind, output string
+		want         bool
+	}{
+		{"function_call_output", `[{"type":"input_text","text":"plot"},` + image + `]`, true},
+		{"custom_tool_call_output", ` [{"type":"image_url","image_url":{"url":"https://example.test/plot","detail":"high"}}] `, true},
+		{"message", `[` + image + `]`, false},
+		{"function_call_output", image, false},
+		{"function_call_output", `[` + image + `,{"type":"file"}]`, false},
+		{"function_call_output", `[` + image + `,{"type":"text","text":42}]`, false},
+		{"function_call_output", `[{"type":"input_image","image_url":"data:application/pdf;base64,AA=="}]`, false},
+		{"function_call_output", `[{"type":"input_image","image_url":"https://example.test/img","detail":"bad"}]`, false},
+		{"function_call_output", `[{"type":"input_image","image_url":"file:///local"}]`, false},
+		{"function_call_output", `[` + image, false},
+	} {
+		body, err := json.Marshal(map[string]any{"input": []any{map[string]string{"type": tc.kind, "output": tc.output}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := routingRPC[pluginapi.RequestInterceptResponse](t, a, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{Body: body})
+		got := routingRPC[pluginapi.SchedulerPickResponse](t, a, pluginabi.MethodSchedulerPick,
+			pluginapi.SchedulerPickRequest{Model: "ds-v4.1-flash", Candidates: candidates[:1], Options: pluginapi.SchedulerOptions{Headers: before.Headers}})
+		if (before.Headers.Get(routingImageHeader) == "1") != tc.want || got.Reject != tc.want || (tc.want && (!got.Handled || got.RejectHTTPStatus != 400 || got.RejectCode != "image_input_unsupported")) {
+			t.Errorf("%s %s 图片判定应为 %t，实际决策 %#v", tc.kind, tc.output, tc.want, got)
 		}
 	}
 }
