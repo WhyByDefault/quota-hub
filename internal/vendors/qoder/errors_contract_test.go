@@ -1,12 +1,48 @@
 package qoder
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"freetier2api-plugin/internal/core"
 )
+
+func TestWrapTransportErrorKeepsCancelledRequestNonRetryable(t *testing.T) {
+	const marker = "synthetic-private-cancellation"
+	err := WrapTransportError(&url.Error{Op: "Get", URL: "https://example.invalid/?secret=" + marker, Err: context.Canceled})
+	if !errors.Is(err, context.Canceled) || isRetryableStreamError(err) {
+		t.Fatal("取消请求必须保留哨兵且禁止流重试")
+	}
+	classified := ClassifyCredentialError(err)
+	pluginErr, ok := core.ToPluginError(classified).(*core.PluginError)
+	if !errors.Is(classified, context.Canceled) || !ok || pluginErr.Retryable || pluginErr.HTTPStatus != 499 ||
+		strings.Contains(pluginErr.Message, marker) {
+		t.Fatal("宿主取消信封不得重试或暴露 URL")
+	}
+}
+
+func TestWrapTransportErrorPreservesRetryClassification(t *testing.T) {
+	const marker = "synthetic-private-query"
+	for _, tc := range []struct {
+		reason string
+		retry  bool
+	}{
+		{"connection reset", true},
+		{"unsupported protocol scheme", false},
+	} {
+		err := WrapTransportError(&url.Error{Op: "Get", URL: "https://fixture.invalid/?secret=" + marker, Err: errors.New(tc.reason)})
+		credentialErr := ClassifyCredentialError(err).(*core.Failure)
+		if isRetryableStreamError(err) != tc.retry || credentialErr.Retryable() != tc.retry ||
+			strings.Contains(err.Error(), marker) || strings.Contains(credentialErr.Error(), marker) {
+			t.Fatal("传输错误应保留瞬时分类，公开摘要不得包含 URL")
+		}
+	}
+}
 
 // TestUpstreamErrorQueueMapsTo503 锁住排队错误的对外契约。
 //
@@ -14,12 +50,9 @@ import (
 // 502，客户端把「排队」当服务器故障立刻重打，正好加剧高峰。排队必须是
 // 503 + Retry-After，且不触发宿主换号（模型级排队与账号无关）。
 func TestUpstreamErrorQueueMapsTo503(t *testing.T) {
-	upstream := &UpstreamError{
-		Status:  http.StatusServiceUnavailable,
-		ErrType: ErrTypeModelBusy,
-		Message: "上游模型 auto 排队中（队列 p3）",
-		Queue:   &QueueSignal{Queued: true, ModelKey: "auto", RetryAfterSeconds: 30},
-	}
+	upstream := QueueSignalError(QueueSignal{
+		Queued: true, ModelKey: "synthetic-private", QueueType: "synthetic-private", RetryAfterSeconds: 30,
+	})
 
 	var contract core.UpstreamError = upstream
 	if got := contract.HTTPStatus(); got != http.StatusServiceUnavailable {
@@ -49,6 +82,9 @@ func TestUpstreamErrorQueueMapsTo503(t *testing.T) {
 	}
 	if pluginErr.Retryable {
 		t.Fatal("plugin.Retryable 应为 false")
+	}
+	if strings.Contains(pluginErr.Message, "synthetic-private") {
+		t.Fatal("排队错误泄露上游字段")
 	}
 }
 

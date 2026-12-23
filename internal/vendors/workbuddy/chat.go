@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -157,14 +158,14 @@ type apiEnvelope struct {
 func (c *Client) doJSON(req *http.Request) (json.RawMessage, error) {
 	resp, errDo := c.shortClient().Do(req)
 	if errDo != nil {
-		return nil, fmt.Errorf("request %s: %w", req.URL.Path, errDo)
+		return nil, core.SummarizeTransportError(errDo)
 	}
 	defer closeBody(resp.Body)
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, apiBodyLimit))
 	if errRead != nil {
 		// 半截 body 不进 Classify：网络问题不该被当成账号问题罚号。
-		return nil, fmt.Errorf("read %s response: %w", req.URL.Path, errRead)
+		return nil, core.SummarizeTransportError(errRead)
 	}
 	return unwrapEnvelope(resp.StatusCode, string(body), resp.Header)
 }
@@ -173,13 +174,13 @@ func (c *Client) doJSON(req *http.Request) (json.RawMessage, error) {
 func (c *Client) doJSONWithLimit(req *http.Request, limit int64) (json.RawMessage, error) {
 	resp, errDo := c.shortClient().Do(req)
 	if errDo != nil {
-		return nil, fmt.Errorf("request %s: %w", req.URL.Path, errDo)
+		return nil, core.SummarizeTransportError(errDo)
 	}
 	defer closeBody(resp.Body)
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if errRead != nil {
-		return nil, fmt.Errorf("read %s response: %w", req.URL.Path, errRead)
+		return nil, core.SummarizeTransportError(errRead)
 	}
 	return unwrapEnvelope(resp.StatusCode, string(body), resp.Header)
 }
@@ -192,7 +193,7 @@ func unwrapEnvelope(status int, body string, header http.Header) (json.RawMessag
 	var envelope apiEnvelope
 	if errUnmarshal := json.Unmarshal([]byte(body), &envelope); errUnmarshal != nil {
 		// 响应不是 JSON：说明上游返回了非预期内容（HTML 错误页等）。
-		return nil, &core.Failure{Kind: core.FailureKindClient, Status: status, Msg: core.Truncate(body, 512)}
+		return nil, &core.Failure{Kind: core.FailureKindClient, Status: status, Msg: "WorkBuddy 上游响应格式无效"}
 	}
 	if envelope.Code != 0 {
 		return nil, enrichClassifyError(status, body, header)
@@ -209,11 +210,7 @@ func enrichClassifyError(status int, body string, header http.Header) *core.Fail
 	classified.RetryWait = ParseRetryAfter(header, time.Now())
 	classified.ResetAt = ParseRateReset(body)
 	if classified.Kind == core.FailureKindChannelRejected {
-		// 渠道校验是上游新增的策略拦截，插件侧没有（也不该有）伪造官方客户端证明的手段。
-		// 返回给用户的消息已折叠成人话，日志里保留全量正文：requestId 是反馈上游、
-		// 以及日后比对协议差异时唯一的证据，折叠后就只剩这一份。
-		logger.Error("上游渠道校验拒绝该请求（状态=%d）：%s",
-			status, core.Truncate(body, 1024))
+		logger.Error("上游渠道校验拒绝该请求（状态=%d，响应=%d 字节）", status, len(body))
 	}
 	return classified
 }
@@ -328,7 +325,7 @@ func (c *Client) ChatStream(req ChatRequest) (io.ReadCloser, error) {
 	httpReq, errReq := http.NewRequestWithContext(c.opts.Context, http.MethodPost,
 		endpoints.ChatBase+chatCompletionsPath, strings.NewReader(string(prepared)))
 	if errReq != nil {
-		return nil, fmt.Errorf("build chat request: %w", errReq)
+		return nil, fmt.Errorf("build chat request")
 	}
 	c.applyChatHeaders(httpReq, req.Credential, req.Meta, req.ClientIP)
 
@@ -349,11 +346,14 @@ func (c *Client) ChatStream(req ChatRequest) (io.ReadCloser, error) {
 //
 // 与分类错误的区别：Status 为 0，宿主按 502 处理并换号重试，
 // 但不会因它把凭证标记为坏（半截响应不该让账号背锅）。
-func transientError(err error) *core.Failure {
+func transientError(err error) error {
 	if err == nil {
 		return nil
 	}
-	return &core.Failure{Kind: core.FailureKindServer, Status: 0, Msg: err.Error()}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	return &core.Failure{Kind: core.FailureKindServer, Status: 0, Msg: "WorkBuddy 上游连接失败"}
 }
 
 // Chat 发起一次对话并聚合为非流式响应。
@@ -1092,7 +1092,7 @@ func Stream(body io.Reader, opts StreamOptions) (StreamStats, error) {
 			continue
 		}
 
-		// 积分耗尽交给宿主调度，其他错误帧原样透传，可选附加提示。
+		// 积分耗尽交给宿主调度，其他已识别的错误帧只输出固定摘要。
 		// 先做子串预判：错误帧极少，不该为每一帧多解一次 JSON。
 		if strings.Contains(payload, `"error"`) && isErrorFrame(payload) {
 			if failure := creditStreamError(payload); failure != nil {
@@ -1100,7 +1100,7 @@ func Stream(body io.Reader, opts StreamOptions) (StreamStats, error) {
 			}
 			stats.Frames++
 			sawAny = true
-			if errEmit := opts.emit([]byte(attachHint(payload, opts.Hint))); errEmit != nil {
+			if errEmit := opts.emit(summarizeErrorFrame(payload, opts.Hint)); errEmit != nil {
 				return stats, errEmit
 			}
 			continue
@@ -1145,7 +1145,7 @@ func Stream(body io.Reader, opts StreamOptions) (StreamStats, error) {
 	}
 	if errScan := scanner.Err(); errScan != nil {
 		// 扫描错误（含上游断流）：已转发的帧仍然有效，把错误交给调用方判断。
-		return stats, fmt.Errorf("read upstream stream: %w", errScan)
+		return stats, core.SummarizeTransportError(errScan)
 	}
 	if !sawAny {
 		return stats, errEmptyStream
@@ -1221,33 +1221,34 @@ func isErrorFrame(payload string) bool {
 	return len(probe.Error) > 0 && string(probe.Error) != "null"
 }
 
-// attachHint 给错误帧附加提示文案（只加不改）。
-func attachHint(payload string, hint func(code string) string) string {
-	if hint == nil {
-		return payload
+func summarizeErrorFrame(payload string, hint func(code string) string) []byte {
+	errorField := map[string]any{"message": "WorkBuddy 上游返回流式错误", "type": "upstream_error"}
+	var frame struct {
+		Error struct{ Code json.RawMessage }
 	}
-	var frame map[string]any
-	if errUnmarshal := json.Unmarshal([]byte(payload), &frame); errUnmarshal != nil {
-		return payload
+	if json.Unmarshal([]byte(payload), &frame) == nil {
+		var code string
+		if json.Unmarshal(frame.Error.Code, &code) != nil {
+			code = string(frame.Error.Code)
+		}
+		// 只保留短数字业务码及已知的字符串分类，保留原有 JSON 类型。
+		if _, err := strconv.ParseInt(code, 10, 32); err == nil && len(code) <= 6 {
+			errorField["code"] = frame.Error.Code
+		} else {
+			switch code {
+			case "rate_limit_exceeded", "insufficient_quota", "quota_exceeded", "insufficient_credit",
+				"model_not_found", "model_blocked", "invalid_request_error", "server_error":
+				errorField["code"] = code
+			}
+		}
+		if hint != nil {
+			if text := strings.TrimSpace(hint(code)); text != "" {
+				errorField["gateway_hint"] = text
+			}
+		}
 	}
-	errorField, okError := frame["error"].(map[string]any)
-	if !okError {
-		return payload
-	}
-	if _, okHint := errorField["gateway_hint"]; okHint {
-		return payload
-	}
-	code, _ := errorField["code"].(string)
-	text := hint(code)
-	if strings.TrimSpace(text) == "" {
-		return payload
-	}
-	errorField["gateway_hint"] = text
-	encoded, errEncode := json.Marshal(frame)
-	if errEncode != nil {
-		return payload
-	}
-	return string(encoded)
+	encoded, _ := json.Marshal(map[string]any{"error": errorField})
+	return encoded
 }
 
 func toFloat64(value any) (float64, bool) {
@@ -1311,7 +1312,7 @@ func Aggregate(body io.Reader) ([]byte, error) {
 			if failure := creditStreamError(payload); failure != nil {
 				return nil, failure
 			}
-			return nil, fmt.Errorf("upstream error: %s", core.Truncate(payload, 512))
+			return nil, fmt.Errorf("WorkBuddy 上游返回流式错误")
 		}
 		validEvents++
 
@@ -1363,7 +1364,7 @@ func Aggregate(body io.Reader) ([]byte, error) {
 		}
 	}
 	if errScan := scanner.Err(); errScan != nil {
-		return nil, fmt.Errorf("read upstream stream: %w", errScan)
+		return nil, core.SummarizeTransportError(errScan)
 	}
 	if validEvents == 0 {
 		return nil, errEmptyStream

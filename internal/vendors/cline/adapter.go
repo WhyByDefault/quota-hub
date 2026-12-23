@@ -252,7 +252,7 @@ func (v *adapter) LoginStart(ctx context.Context, _ map[string]any) (*pluginapi.
 	}
 	sessionID := "cline_" + core.RandomHex(16)
 	v.Env.Logins.Register(VendorID, sessionID, time.Until(device.ExpiresAt), device.Interval, &pendingLogin{deviceCode: device.DeviceCode})
-	logger.Info("已发起 cline 登录（用户码=%s）", device.UserCode)
+	logger.Info("已发起 cline 登录")
 	return &pluginapi.AuthLoginStartResponse{
 		Provider:  core.ProviderKey,
 		URL:       device.VerificationURI,
@@ -314,7 +314,7 @@ func (v *adapter) LoginPoll(ctx context.Context, state string) (*pluginapi.AuthL
 		}, nil
 	}
 	label := core.FirstNonEmpty(credential.Label, credential.Email, credential.AccountID)
-	logger.Info("cline 登录完成：%s", core.FirstNonEmpty(credential.Email, credential.AccountID))
+	logger.Info("cline 登录完成")
 	return &pluginapi.AuthLoginPollResponse{
 		Status:  pluginapi.AuthLoginStatusSuccess,
 		Message: "登录成功",

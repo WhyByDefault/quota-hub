@@ -283,7 +283,7 @@ func claimOps(ctx context.Context, cred *Credential, campaignID string) (*opsCla
 // syncConsolePackages 同步控制台套餐，等价于客户端打开会话时的自动开通。
 //
 // 响应 {status:bool, message:string}：status=false 表示上游拒绝（如账号已
-// 有套餐、或地区不支持），把 message 带上便于排查；失败不影响后续签到尝试。
+// 有套餐、或地区不支持），失败不影响后续签到尝试。
 func syncConsolePackages(ctx context.Context, cred *Credential, specCode string) error {
 	path := EpPackageSync + "?specCode=" + url.QueryEscape(specCode)
 	data, errSync := signedSnapJSON(ctx, http.MethodPost, SnapEngineApiHost+path, cred, []byte("{}"))
@@ -291,7 +291,7 @@ func syncConsolePackages(ctx context.Context, cred *Credential, specCode string)
 		return errSync
 	}
 	if status, okStatus := data["status"].(bool); okStatus && !status {
-		return fmt.Errorf("同步套餐失败: %v", data["message"])
+		return fmt.Errorf("CodeArts 上游拒绝同步套餐")
 	}
 	return nil
 }
@@ -305,7 +305,7 @@ func fetchAccountInfo(ctx context.Context, cred *Credential) (*accountInfo, erro
 	encoded, _ := json.Marshal(data)
 	var info accountInfo
 	if errDecode := json.Unmarshal(encoded, &info); errDecode != nil {
-		return nil, fmt.Errorf("decode account info: %w", errDecode)
+		return nil, fmt.Errorf("decode account info")
 	}
 	return &info, nil
 }
@@ -365,15 +365,18 @@ func signedSnapJSON(ctx context.Context, method, url string, cred *Credential, b
 	}
 	req, errReq := http.NewRequestWithContext(ctx, method, url, reader)
 	if errReq != nil {
-		return nil, errReq
+		return nil, fmt.Errorf("构建 CodeArts 上游请求失败")
 	}
 	signSnapRequest(req, body, cred)
 
 	resp, errDo := hostbridge.Client(ctx, 20*time.Second).Do(req)
 	if errDo != nil {
 		if errors.Is(errDo, context.Canceled) || errors.Is(errDo, context.DeadlineExceeded) {
-			// 取消/超时不是上游抖动：原样返回以保留 errors.Is 链，也不该进重试。
-			return nil, errDo
+			// 返回上下文哨兵，保留取消判定且不公开传输错误中的 URL。
+			if errors.Is(errDo, context.Canceled) {
+				return nil, context.Canceled
+			}
+			return nil, context.DeadlineExceeded
 		}
 		// 传输层失败归 transient：华为网关偶发直接断连（EOF），这类错误重查
 		// 通常就恢复，不能被当成账号或参数问题。
@@ -381,14 +384,14 @@ func signedSnapJSON(ctx context.Context, method, url string, cred *Credential, b
 			Kind:   core.FailureKindTransient,
 			Status: http.StatusBadGateway,
 			Code:   "codearts_snap_transport",
-			Msg:    "snap request failed: " + errDo.Error(),
+			Msg:    "CodeArts 签到或额度接口连接失败",
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	raw, errRead := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if errRead != nil {
-		return nil, fmt.Errorf("read snap response: %w", errRead)
+		return nil, core.SummarizeTransportError(errRead)
 	}
 	if resp.StatusCode >= 400 {
 		// 走统一分类：STS 过期的 400（APIG.0602）必须归成可续期的凭证错误，
@@ -397,14 +400,10 @@ func signedSnapJSON(ctx context.Context, method, url string, cred *Credential, b
 	}
 	var envelope map[string]any
 	if errDecode := json.Unmarshal(raw, &envelope); errDecode != nil {
-		return nil, fmt.Errorf("decode snap response: %w", errDecode)
+		return nil, fmt.Errorf("decode snap response")
 	}
 	if code, okCode := envelope["code"].(float64); okCode && code != 0 {
-		message := core.FirstNonEmpty(text(envelope, "message"), text(envelope, "msg"))
-		if message == "" {
-			message = fmt.Sprintf("业务码 %v", code)
-		}
-		return nil, fmt.Errorf("snap business error: %s", message)
+		return nil, fmt.Errorf("CodeArts 上游拒绝签到或额度操作（业务码 %v）", code)
 	}
 	if data, okData := envelope["data"].(map[string]any); okData {
 		return data, nil
@@ -544,21 +543,21 @@ func (s *benefitCheckinState) claimAvailable(ctx context.Context, cred *Credenti
 func fetchBenefitGatewayStatus(ctx context.Context, cred *Credential) (*BenefitGatewayStatus, error) {
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, SnapEngineApiHost+EpBenefitGateway, nil)
 	if errReq != nil {
-		return nil, errReq
+		return nil, fmt.Errorf("构建 CodeArts 上游请求失败")
 	}
 	req.Header.Set("Agent-Type", "PromptCenter")
 	signHuaweiRequest(req, nil, cred)
 
 	resp, errDo := hostbridge.Client(ctx, 20*time.Second).Do(req)
 	if errDo != nil {
-		return nil, fmt.Errorf("codearts benefit gateway status failed: %w", errDo)
+		return nil, core.SummarizeTransportError(errDo)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if errRead != nil {
 		// 半截 body 不能当完整响应交给解析层：网络问题会被误报成业务错误。
-		return nil, fmt.Errorf("read benefit status response: %w", errRead)
+		return nil, core.SummarizeTransportError(errRead)
 	}
 	if resp.StatusCode >= 400 {
 		return nil, Classify(resp.StatusCode, string(body))
@@ -568,7 +567,7 @@ func fetchBenefitGatewayStatus(ctx context.Context, cred *Credential) (*BenefitG
 	}
 	var status BenefitGatewayStatus
 	if errUnmarshal := json.Unmarshal(body, &status); errUnmarshal != nil {
-		return nil, fmt.Errorf("decode benefit gateway status: %w", errUnmarshal)
+		return nil, fmt.Errorf("decode benefit gateway status")
 	}
 	return &status, nil
 }
@@ -577,24 +576,24 @@ func fetchBenefitGatewayStatus(ctx context.Context, cred *Credential) (*BenefitG
 func claimBenefitToken(ctx context.Context, cred *Credential) (*BenefitClaim, error) {
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, BenefitHost+EpBenefitClaim, nil)
 	if errReq != nil {
-		return nil, errReq
+		return nil, fmt.Errorf("构建 CodeArts 上游请求失败")
 	}
 	req.Header.Set("Agent-Type", "PromptCenter")
 	signHuaweiRequest(req, nil, cred)
 
 	resp, errDo := hostbridge.Client(ctx, 20*time.Second).Do(req)
 	if errDo != nil {
-		return nil, fmt.Errorf("codearts claim benefit failed: %w", errDo)
+		return nil, core.SummarizeTransportError(errDo)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if errRead != nil {
 		// 半截 body 不能当完整响应交给解析层：网络问题会被误报成业务错误。
-		return nil, fmt.Errorf("read claim benefit response: %w", errRead)
+		return nil, core.SummarizeTransportError(errRead)
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("claim benefit response %d: %s", resp.StatusCode, DescribeClaimError(string(body)))
+		return nil, benefitFailure(Classify(resp.StatusCode, string(body)), string(body))
 	}
 	var envelope struct {
 		ErrorCode string        `json:"error_code"`
@@ -602,13 +601,13 @@ func claimBenefitToken(ctx context.Context, cred *Credential) (*BenefitClaim, er
 		Result    *BenefitClaim `json:"result"`
 	}
 	if errUnmarshal := json.Unmarshal(body, &envelope); errUnmarshal != nil {
-		return nil, fmt.Errorf("decode claim benefit response: %w", errUnmarshal)
+		return nil, fmt.Errorf("decode claim benefit response")
 	}
 	if envelope.ErrorCode != "" && envelope.ErrorCode != "0000" {
-		return nil, fmt.Errorf("claim benefit %s: %s", envelope.ErrorCode, DescribeClaimError(envelope.ErrorMsg))
+		return nil, benefitEnvelopeFailure(envelope.ErrorCode, envelope.ErrorMsg)
 	}
 	if envelope.Result == nil {
-		return nil, fmt.Errorf("claim benefit response missing result: %s", DescribeClaimError(string(body)))
+		return nil, fmt.Errorf("CodeArts 福利领取响应缺少结果")
 	}
 	return &BenefitClaim{
 		Channel:  core.FirstNonEmpty(envelope.Result.Channel, "codearts"),
@@ -631,7 +630,21 @@ func DescribeClaimError(message string) string {
 	case strings.Contains(message, "4003"):
 		return "账号已被禁用"
 	}
-	return message
+	return "CodeArts 上游福利操作失败"
+}
+
+func benefitFailure(failure *core.Failure, detail string) *core.Failure {
+	failure.Msg = DescribeClaimError(detail)
+	return failure
+}
+
+func benefitEnvelopeFailure(code, message string) *core.Failure {
+	failure := classifyFailure(0, code, message, true)
+	if failure.Kind == core.FailureKindClient {
+		// 未知业务码沿用此前可重试的网关错误语义。
+		failure.Kind = core.FailureKindTransient
+	}
+	return benefitFailure(failure, code+" "+message)
 }
 
 // FetchQuota 查询账号额度。
@@ -817,7 +830,7 @@ type benefitBalance struct {
 func fetchBenefitBalance(ctx context.Context, cred *Credential) (*benefitBalance, error) {
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, BenefitHost+EpBenefitBalance, nil)
 	if errReq != nil {
-		return nil, errReq
+		return nil, fmt.Errorf("构建 CodeArts 上游请求失败")
 	}
 	req.Header.Set("Agent-Type", "PromptCenter")
 	signHuaweiRequest(req, nil, cred)
@@ -825,14 +838,14 @@ func fetchBenefitBalance(ctx context.Context, cred *Credential) (*benefitBalance
 	client := hostbridge.Client(ctx, 20*time.Second)
 	resp, errDo := client.Do(req)
 	if errDo != nil {
-		return nil, fmt.Errorf("codearts benefit balance failed: %w", errDo)
+		return nil, core.SummarizeTransportError(errDo)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if errRead != nil {
 		// 半截 body 不能当完整响应交给解析层：网络问题会被误报成业务错误。
-		return nil, fmt.Errorf("read benefit balance response: %w", errRead)
+		return nil, core.SummarizeTransportError(errRead)
 	}
 	if resp.StatusCode >= 400 {
 		return nil, Classify(resp.StatusCode, string(body))
@@ -849,7 +862,7 @@ func fetchBenefitBalance(ctx context.Context, cred *Credential) (*benefitBalance
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, fmt.Errorf("decode benefit balance: %w", err)
+		return nil, fmt.Errorf("decode benefit balance")
 	}
 	// 0000 是成功码；4004 是「没有福利记录」，4000 是「通道已关闭」，三者都不是错误退出。
 	if envelope.ErrorCode == "4004" || strings.Contains(envelope.ErrorMsg, "benefit not found") ||
@@ -857,7 +870,7 @@ func fetchBenefitBalance(ctx context.Context, cred *Credential) (*benefitBalance
 		return nil, nil
 	}
 	if envelope.ErrorCode != "" && envelope.ErrorCode != "0000" {
-		return nil, fmt.Errorf("benefit balance %s: %s", envelope.ErrorCode, DescribeClaimError(envelope.ErrorMsg))
+		return nil, benefitEnvelopeFailure(envelope.ErrorCode, envelope.ErrorMsg)
 	}
 	return &benefitBalance{
 		Channel:           envelope.Result.Channel,

@@ -3,6 +3,7 @@ package codearts
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,8 +12,33 @@ import (
 
 	"freetier2api-plugin/cpasdk/pluginapi"
 	"freetier2api-plugin/internal/auth"
+	"freetier2api-plugin/internal/core"
+	"freetier2api-plugin/internal/hostbridge"
 	"freetier2api-plugin/internal/hostbridge/hostbridgetest"
 )
+
+func TestPollLoginTicketRedactsBodyAndTransportURL(t *testing.T) {
+	const marker = "synthetic-private-ticket"
+	pending := &pendingLogin{TicketFallback: true, TicketURL: "https://synthetic.invalid/ticket", Secret: marker}
+	hostbridge.Configure(func(_, _ string, _ any) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{"status_code": 400, "body": []byte(marker)})
+	})
+	t.Cleanup(func() { hostbridge.Configure(nil) })
+	result, err := pollLoginTicket(context.Background(), auth.NewSessionRegistry(), "fixture", pending)
+	if err != nil || result.Status != pluginapi.AuthLoginStatusPending || strings.Contains(result.Message, marker) {
+		t.Fatal("轮询待授权响应应使用固定提示")
+	}
+
+	hostbridge.Configure(func(_, _ string, _ any) (json.RawMessage, error) {
+		return nil, errors.New("synthetic transport failure")
+	})
+	_, err = pollLoginTicket(context.Background(), auth.NewSessionRegistry(), "fixture", pending)
+	pluginErr, ok := err.(*core.PluginError)
+	if !ok || pluginErr.HTTPStatus != http.StatusBadGateway || !pluginErr.Retryable ||
+		strings.Contains(pluginErr.Message, marker) || strings.Contains(pluginErr.Message, pending.TicketURL) {
+		t.Fatal("轮询传输错误应保留状态与重试标记，并去除 URL")
+	}
+}
 
 // pastedCallback 是浏览器授权后停在 127.0.0.1 上的真实回调链接样本。
 //
@@ -186,17 +212,16 @@ func TestSubmitCallbackKeepsWaitingOnInvalidTicket(t *testing.T) {
 	if result.Status != pluginapi.AuthLoginStatusPending {
 		t.Fatalf("status = %q, want pending", result.Status)
 	}
-	if !strings.Contains(result.Message, "TM.00001001") {
-		t.Fatalf("等待提示里没有上游原因: %q", result.Message)
+	if !strings.Contains(result.Message, "等待") || strings.Contains(result.Message, upstreamTicketID) ||
+		strings.Contains(result.Message, "TM.00001001") {
+		t.Fatal("等待提示应去除上游正文和票据")
 	}
 	if result.RedirectURL == "" {
 		t.Fatal("等待时必须带回门户登录页，否则用户没有下一步")
 	}
 }
 
-// TestSubmitCallbackSurfacesUpstreamNote 锁定诊断信息透传：还在等的时候，页面必须
-// 能看到上游到底说了什么，否则「等待中」既没法自查也没法上报。
-func TestSubmitCallbackSurfacesUpstreamNote(t *testing.T) {
+func TestSubmitCallbackRedactsUpstreamNote(t *testing.T) {
 	hostbridgetest.UseLoopbackHost(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
@@ -219,8 +244,8 @@ func TestSubmitCallbackSurfacesUpstreamNote(t *testing.T) {
 	if result.Status != pluginapi.AuthLoginStatusPending {
 		t.Fatalf("status = %q, want pending", result.Status)
 	}
-	if !strings.Contains(result.Message, "TM.00001002") {
-		t.Fatalf("pending 提示里没有上游原因: %q", result.Message)
+	if !strings.Contains(result.Message, "等待") || strings.Contains(result.Message, "TM.00001002") {
+		t.Fatal("等待提示应去除上游正文")
 	}
 	if result.RedirectURL == "" {
 		t.Fatal("pending 时仍需带回门户登录地址")

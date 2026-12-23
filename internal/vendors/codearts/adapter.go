@@ -385,7 +385,7 @@ func (v *adapter) RunAllTasks(ctx context.Context, cred *core.Credential) []core
 	if errFetch != nil {
 		return append(results, core.AutoTaskResult{Code: AutoTaskCodeOpsBenefit, Status: "error", Message: core.ToPluginError(errFetch).Error()})
 	}
-	var claimed []string
+	var claimed int
 	var total int64
 	var failed []string
 	for _, activity := range activities {
@@ -398,7 +398,7 @@ func (v *adapter) RunAllTasks(ctx context.Context, cred *core.Credential) []core
 		}
 		claim, errClaim := claimOps(ctx, native, activity.CampaignID)
 		if errClaim != nil {
-			failed = append(failed, activity.CampaignID+"："+core.ToPluginError(errClaim).Error())
+			failed = append(failed, core.ToPluginError(errClaim).Error())
 			continue
 		}
 		if claim.benefitID != "" {
@@ -411,16 +411,11 @@ func (v *adapter) RunAllTasks(ctx context.Context, cred *core.Credential) []core
 			amount = activity.Amount
 		}
 		total += amount
-		label := activity.CampaignID
-		if len(label) > 8 {
-			// 活动 id 通常是 ASCII，但上游换过命名；按字符边界切不吃亏。
-			label = core.TrimToBytes(label, 8)
-		}
-		claimed = append(claimed, label+" +"+strconv.FormatInt(amount, 10))
+		claimed++
 	}
 	switch {
-	case len(claimed) > 0:
-		message := "领取 " + strconv.Itoa(len(claimed)) + " 个活动，共 +" + strconv.FormatInt(total, 10) + " 积分"
+	case claimed > 0:
+		message := "领取 " + strconv.Itoa(claimed) + " 个活动，共 +" + strconv.FormatInt(total, 10) + " 积分"
 		if len(failed) > 0 {
 			message += "；失败 " + strconv.Itoa(len(failed)) + " 个：" + strings.Join(failed, " / ")
 		}

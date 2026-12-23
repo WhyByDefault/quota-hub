@@ -128,7 +128,7 @@ func (c *Client) listTasks(ctx context.Context, cred *Credential, mp bool) ([]Ta
 	endpoints := GetEndpoints(cred.Realm())
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, endpoints.ChatBase+growthTasksPath, nil)
 	if errReq != nil {
-		return nil, fmt.Errorf("build tasks request: %w", errReq)
+		return nil, fmt.Errorf("build tasks request")
 	}
 	c.applyBillingHeaders(req, cred)
 	if mp {
@@ -152,7 +152,7 @@ func parseGrowthTasks(data json.RawMessage) ([]Task, error) {
 			Tasks []growthTaskEntry `json:"tasks"`
 		}
 		if errWrapper := json.Unmarshal(data, &wrapper); errWrapper != nil {
-			return nil, fmt.Errorf("decode tasks: %w", errUnmarshal)
+			return nil, fmt.Errorf("decode tasks")
 		}
 		entries = wrapper.Tasks
 	}
@@ -188,7 +188,7 @@ func (c *Client) acceptTasks(ctx context.Context, cred *Credential, codes []stri
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodPost,
 		endpoints.ChatBase+growthTasksAcceptPath, strings.NewReader(string(encoded)))
 	if errReq != nil {
-		return fmt.Errorf("build accept request: %w", errReq)
+		return fmt.Errorf("build accept request")
 	}
 	c.applyBillingHeaders(req, cred)
 	if mp {
@@ -210,7 +210,7 @@ func (c *Client) ClaimReward(ctx context.Context, cred *Credential, code string)
 	claimURL := endpoints.WebBase + growthTasksClaimBase + "/" + url.PathEscape(strings.TrimSpace(code)) + "/claim"
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodPost, claimURL, nil)
 	if errReq != nil {
-		return 0, 0, fmt.Errorf("build claim request: %w", errReq)
+		return 0, 0, fmt.Errorf("build claim request")
 	}
 	// 领奖走 web 指纹：Referer 指向成长中心页。
 	applyWebHeaders(req, cred, endpoints.WebBase+"/profile/growth-center")
@@ -233,7 +233,7 @@ func (c *Client) ClaimRewardMP(ctx context.Context, cred *Credential, code strin
 	claimURL := endpoints.ChatBase + growthTasksClaimBase + "/" + url.PathEscape(strings.TrimSpace(code)) + "/claim"
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodPost, claimURL, nil)
 	if errReq != nil {
-		return 0, 0, fmt.Errorf("build mp claim request: %w", errReq)
+		return 0, 0, fmt.Errorf("build mp claim request")
 	}
 	c.applyBillingHeaders(req, cred)
 	req.Header.Set("X-Client-Platform", "miniprogram")
@@ -261,7 +261,7 @@ func parseClaimResult(data json.RawMessage) (credit, energy int64, err error) {
 		Energy         *int64 `json:"energy"`
 	}
 	if errUnmarshal := json.Unmarshal(data, &payload); errUnmarshal != nil {
-		return 0, 0, fmt.Errorf("decode claim result: %w", errUnmarshal)
+		return 0, 0, fmt.Errorf("decode claim result")
 	}
 	if payload.AlreadyClaimed == nil && payload.Credit == nil && payload.Energy == nil {
 		return 0, 0, fmt.Errorf("decode claim result: missing reward fields")
@@ -362,7 +362,7 @@ func (c *Client) desktopChatInternal(ctx context.Context, cred *Credential, expe
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodPost,
 		endpoints.ChatBase+chatCompletionsPath, bytes.NewReader(encoded))
 	if errReq != nil {
-		return "", fmt.Errorf("build desktop chat request: %w", errReq)
+		return "", fmt.Errorf("build desktop chat request")
 	}
 	c.applyDesktopChatHeaders(req, cred, expertID, conversationID, modelID)
 
@@ -439,7 +439,7 @@ func scanServerRequestID(reader io.Reader) (string, error) {
 		}
 	}
 	if errScan := scanner.Err(); errScan != nil {
-		return "", fmt.Errorf("read desktop chat stream: %w", errScan)
+		return "", core.SummarizeTransportError(errScan)
 	}
 	return "", fmt.Errorf("no server request id found in chat stream (self-generated ids are not scored)")
 }
@@ -457,7 +457,7 @@ func (c *Client) DesktopAppearanceSet(ctx context.Context, cred *Credential, res
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodPost,
 		endpoints.ChatBase+appearanceSetPath, bytes.NewReader(encoded))
 	if errReq != nil {
-		return fmt.Errorf("build appearance request: %w", errReq)
+		return fmt.Errorf("build appearance request")
 	}
 	c.applyDesktopHeaders(req, cred)
 	_, errCall := c.doJSON(req)
@@ -493,7 +493,7 @@ func (c *Client) MarketExpertList(ctx context.Context, cred *Credential, expertT
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodPost,
 		endpoints.ChatBase+expertMarketListPath, bytes.NewReader(encoded))
 	if errReq != nil {
-		return nil, fmt.Errorf("build expert list request: %w", errReq)
+		return nil, fmt.Errorf("build expert list request")
 	}
 	c.applyDesktopHeaders(req, cred)
 
@@ -512,7 +512,7 @@ func (c *Client) MarketExpertList(ctx context.Context, cred *Credential, expertT
 		} `json:"experts"`
 	}
 	if errUnmarshal := json.Unmarshal(data, &payload); errUnmarshal != nil {
-		return nil, fmt.Errorf("decode expert list: %w", errUnmarshal)
+		return nil, fmt.Errorf("decode expert list")
 	}
 	out := make([]MarketExpert, 0, len(payload.Experts))
 	for _, item := range payload.Experts {
@@ -580,7 +580,7 @@ func (c *Client) GrowthStreak(ctx context.Context, cred *Credential) (*Streak, e
 		} `json:"redemption_status"`
 	}
 	if errUnmarshal := json.Unmarshal(data, &payload); errUnmarshal != nil {
-		return nil, fmt.Errorf("decode streak: %w", errUnmarshal)
+		return nil, fmt.Errorf("decode streak")
 	}
 	streak := &Streak{Days: payload.Streak.Days, MakeupCards: payload.MakeupCards.Balance}
 	for _, item := range []struct {
@@ -620,7 +620,7 @@ func (c *Client) LotteryChances(ctx context.Context, cred *Credential) (int, err
 		Chances int `json:"chances"`
 	}
 	if errUnmarshal := json.Unmarshal(data, &payload); errUnmarshal != nil {
-		return 0, fmt.Errorf("decode lottery summary: %w", errUnmarshal)
+		return 0, fmt.Errorf("decode lottery summary")
 	}
 	return payload.Chances, nil
 }
@@ -698,7 +698,7 @@ func (c *Client) BuddyInfo(ctx context.Context, cred *Credential) (*BuddyInfo, e
 		Buddy json.RawMessage `json:"buddy"`
 	}
 	if errUnmarshal := json.Unmarshal(data, &payload); errUnmarshal != nil {
-		return nil, fmt.Errorf("decode buddy info: %w", errUnmarshal)
+		return nil, fmt.Errorf("decode buddy info")
 	}
 	trimmed := strings.TrimSpace(string(payload.Buddy))
 	return &BuddyInfo{HasBuddy: trimmed != "" && trimmed != "null"}, nil
@@ -749,7 +749,7 @@ func (c *Client) TravelStatus(ctx context.Context, cred *Credential) (*TravelSta
 		DailyLimitReached bool   `json:"daily_limit_reached"`
 	}
 	if errUnmarshal := json.Unmarshal(data, &payload); errUnmarshal != nil {
-		return nil, fmt.Errorf("decode travel status: %w", errUnmarshal)
+		return nil, fmt.Errorf("decode travel status")
 	}
 	return &TravelStatus{
 		State:             core.FirstNonEmpty(payload.State, payload.Status),
@@ -861,7 +861,7 @@ func (c *Client) SchoolTasks(ctx context.Context, cred *Credential) (*SchoolStat
 		} `json:"tasks"`
 	}
 	if errUnmarshal := json.Unmarshal(data, &payload); errUnmarshal != nil {
-		return nil, fmt.Errorf("decode school tasks: %w", errUnmarshal)
+		return nil, fmt.Errorf("decode school tasks")
 	}
 	status := &SchoolStatus{InPeriod: payload.InPeriod}
 	for _, item := range payload.Tasks {
@@ -917,7 +917,7 @@ func (c *Client) SchoolChances(ctx context.Context, cred *Credential) (int, erro
 		} `json:"chance"`
 	}
 	if errUnmarshal := json.Unmarshal(data, &payload); errUnmarshal != nil {
-		return 0, fmt.Errorf("decode school config: %w", errUnmarshal)
+		return 0, fmt.Errorf("decode school config")
 	}
 	return payload.Chance.Balance, nil
 }
@@ -966,7 +966,7 @@ func (c *Client) growthJSON(ctx context.Context, cred *Credential, method, path 
 	if body != nil {
 		encoded, errEncode := json.Marshal(body)
 		if errEncode != nil {
-			return nil, fmt.Errorf("encode %s request: %w", path, errEncode)
+			return nil, fmt.Errorf("编码 WorkBuddy 任务请求失败")
 		}
 		reader = strings.NewReader(string(encoded))
 	} else {
@@ -974,7 +974,7 @@ func (c *Client) growthJSON(ctx context.Context, cred *Credential, method, path 
 	}
 	req, errReq := http.NewRequestWithContext(ctx, method, endpoints.ChatBase+path, reader)
 	if errReq != nil {
-		return nil, fmt.Errorf("build %s request: %w", path, errReq)
+		return nil, fmt.Errorf("构建 WorkBuddy 任务请求失败")
 	}
 	c.applyBillingHeaders(req, cred)
 	// 开学季链路走计费域。
@@ -1069,13 +1069,13 @@ func (c *Client) postReport(ctx context.Context, cred *Credential, url string, e
 	}
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(string(encoded)))
 	if errReq != nil {
-		return fmt.Errorf("build report request: %w", errReq)
+		return fmt.Errorf("build report request")
 	}
 	decorate(req)
 
 	resp, errDo := c.shortClient().Do(req)
 	if errDo != nil {
-		return fmt.Errorf("report request: %w", errDo)
+		return core.SummarizeTransportError(errDo)
 	}
 	defer closeBody(resp.Body)
 
@@ -1707,14 +1707,14 @@ func claimGrowthReward(ctx context.Context, client *Client, credential *Credenti
 	if IsMPTaskCode(code) {
 		credit, energy, errClaim := client.ClaimRewardMP(ctx, credential, code)
 		if errClaim != nil {
-			logger.Debug("%s 领取 MP 奖励失败：%v", code, errClaim)
+			logger.Debug("%s 领取 MP 奖励失败：%T", code, errClaim)
 			return 0, 0, errClaim
 		}
 		return credit, energy, nil
 	}
 	credit, energy, errClaim := client.ClaimReward(ctx, credential, code)
 	if errClaim != nil {
-		logger.Debug("%s 领取奖励失败：%v", code, errClaim)
+		logger.Debug("%s 领取奖励失败：%T", code, errClaim)
 		return 0, 0, errClaim
 	}
 	return credit, energy, nil
@@ -1984,7 +1984,7 @@ func runExpertChain(ctx context.Context, client *Client, credential *Credential,
 		}
 		requestID, errChat := client.DesktopChatWithRequestID(ctx, credential, expert.ID, "fast-model", conversationID)
 		if errChat != nil {
-			logger.Debug("%s 专家对话失败：%v", expert.ID, errChat)
+			logger.Debug("%s 专家对话失败：%T", expert.ID, errChat)
 			continue
 		}
 		if errReport := client.ReportDesktopEvents(ctx, credential,
@@ -2214,7 +2214,7 @@ func (c *Client) GlobalDailyBonus(ctx context.Context, cred *Credential) (*Check
 		return &CheckinResult{Already: true, Streak: c.streakDays(ctx, cred)}, nil
 	}
 	if errSend := c.SendDailyBonusBeacon(ctx, cred); errSend != nil {
-		return nil, fmt.Errorf("report: %w", errSend)
+		return nil, errSend
 	}
 	// 热力图聚合滞后数秒，立即回读可能仍未点亮；当天状态以本条上报为准，
 	// 下个排程点会看到点亮，这里不因「尚未聚合」把签到判成失败。
@@ -2638,7 +2638,7 @@ func (c *Client) CheckinActivityStatus(cred *Credential) (*checkinActivityStatus
 	}
 	var status checkinActivityStatus
 	if errUnmarshal := json.Unmarshal(data, &status); errUnmarshal != nil {
-		return nil, fmt.Errorf("decode checkin activity status: %w", errUnmarshal)
+		return nil, fmt.Errorf("decode checkin activity status")
 	}
 	return &status, nil
 }
@@ -2686,41 +2686,40 @@ func (c *Client) DailyCheckin(cred *Credential) (*CheckinResult, error) {
 		case code == 10001 || code == 1001:
 			// 10001 不是「签到成功」专属码，但在这个端点上表示已领。
 			if core.ContainsAny(msg, []string{"失败"}) {
-				return nil, &core.Failure{Status: status, Code: fmt.Sprintf("%d", code), Msg: msg, Kind: core.FailureKindClient}
+				return nil, &core.Failure{Status: status, Code: fmt.Sprintf("%d", code), Msg: "WorkBuddy 上游签到失败", Kind: core.FailureKindClient}
 			}
-			return &CheckinResult{Already: true, Message: msg}, nil
+			return &CheckinResult{Already: true, Message: "今日已签到"}, nil
 		case code == 1002 || code == 1003:
 			// 1002 = 无资格，1003 = 活动结束：不是失败，也不是已签到。
-			return &CheckinResult{NotRecorded: true, Message: core.FirstNonEmpty(msg, "当前无领取资格")}, nil
+			return &CheckinResult{NotRecorded: true, Message: "当前无领取资格或活动已结束"}, nil
 		case code != 0:
 			return nil, Classify(status, string(raw))
 		}
 		// code == 0：仍要看文案——上游会用 code=0 + 「签到失败」表达没签成。
 		if core.ContainsAny(msg, []string{"失败"}) {
-			return nil, &core.Failure{Status: status, Code: "0", Msg: msg, Kind: core.FailureKindClient}
+			return nil, &core.Failure{Status: status, Code: "0", Msg: "WorkBuddy 上游签到失败", Kind: core.FailureKindClient}
 		}
 		if core.ContainsAny(msg, []string{"处理中", "请勿重复操作", "系统繁忙", "稍后再试"}) {
-			return &CheckinResult{NotRecorded: true, Message: msg}, nil
+			return &CheckinResult{NotRecorded: true, Message: "签到尚未完成，请稍后重试"}, nil
 		}
 		var payload struct {
-			Credit    int64  `json:"credit"`
-			Energy    int64  `json:"energy"`
-			Streak    int64  `json:"streak"`
-			StreakAlt int64  `json:"streak_days"`
-			Message   string `json:"message"`
+			Credit    int64 `json:"credit"`
+			Energy    int64 `json:"energy"`
+			Streak    int64 `json:"streak"`
+			StreakAlt int64 `json:"streak_days"`
 		}
 		// 领取已经成功：回执结构变了只丢明细（积分 / 连签），不能把一次
 		// 真实到账的签到报成失败，否则用户会重复点、历史里也记成 error。
 		if len(data) > 0 {
 			if errUnmarshal := json.Unmarshal(data, &payload); errUnmarshal != nil {
-				logger.Debug("workbuddy：签到回执解析失败，按成功处理：%v", errUnmarshal)
+				logger.Debug("workbuddy：签到回执解析失败，按成功处理：%T", errUnmarshal)
 			}
 		}
 		return &CheckinResult{
 			Credit:  payload.Credit,
 			Energy:  payload.Energy,
 			Streak:  core.FirstNonZero(payload.Streak, payload.StreakAlt),
-			Message: core.FirstNonEmpty(payload.Message, msg),
+			Message: "签到成功",
 		}, nil
 	}
 	if lastErr != nil {
@@ -2740,18 +2739,18 @@ func (c *Client) claimDailyCheckin(cred *Credential, url string) (status int, co
 	}
 	req, errReq := http.NewRequestWithContext(c.opts.Context, http.MethodPost, url, strings.NewReader(string(body)))
 	if errReq != nil {
-		return 0, 0, "", nil, nil, fmt.Errorf("build checkin request: %w", errReq)
+		return 0, 0, "", nil, nil, fmt.Errorf("build checkin request")
 	}
 	c.applyBillingHeaders(req, cred)
 
 	resp, errDo := c.shortClient().Do(req)
 	if errDo != nil {
-		return 0, 0, "", nil, nil, fmt.Errorf("checkin request: %w", errDo)
+		return 0, 0, "", nil, nil, transientError(errDo)
 	}
 	defer closeBody(resp.Body)
 	raw, errRead := io.ReadAll(io.LimitReader(resp.Body, apiBodyLimit))
 	if errRead != nil {
-		return resp.StatusCode, 0, "", nil, nil, fmt.Errorf("read checkin response: %w", errRead)
+		return resp.StatusCode, 0, "", nil, nil, transientError(errRead)
 	}
 	var envelope struct {
 		Code int64           `json:"code"`
@@ -2762,7 +2761,7 @@ func (c *Client) claimDailyCheckin(cred *Credential, url string) (status int, co
 		if resp.StatusCode >= 400 {
 			return resp.StatusCode, 0, "", nil, raw, enrichClassifyError(resp.StatusCode, string(raw), resp.Header)
 		}
-		return resp.StatusCode, 0, "", nil, raw, fmt.Errorf("decode checkin response: %w", errUnmarshal)
+		return resp.StatusCode, 0, "", nil, raw, fmt.Errorf("WorkBuddy 上游签到响应格式无效")
 	}
 	if resp.StatusCode >= 400 && envelope.Code == 0 {
 		return resp.StatusCode, 0, envelope.Msg, envelope.Data, raw, enrichClassifyError(resp.StatusCode, string(raw), resp.Header)
@@ -2894,7 +2893,7 @@ func (c *Client) FetchBalance(cred *Credential) (*Balance, error) {
 	}
 	var payload billingResourceResponse
 	if errUnmarshal := json.Unmarshal(data, &payload); errUnmarshal != nil {
-		return nil, fmt.Errorf("decode balance: %w", errUnmarshal)
+		return nil, fmt.Errorf("decode balance")
 	}
 	return c.resolveBalance(cred, region, parseBalance(payload))
 }
@@ -2995,7 +2994,7 @@ func (c *Client) fetchEnterpriseBalance(cred *Credential, region Region) (*Balan
 func parseEnterpriseBalance(data json.RawMessage) (*Balance, error) {
 	var payload enterpriseUsageResponse
 	if errUnmarshal := json.Unmarshal(data, &payload); errUnmarshal != nil {
-		return nil, fmt.Errorf("decode enterprise balance: %w", errUnmarshal)
+		return nil, fmt.Errorf("decode enterprise balance")
 	}
 	if payload.LimitNum == nil {
 		return nil, fmt.Errorf("decode enterprise balance: missing limitNum")
@@ -3049,7 +3048,7 @@ func (c *Client) billingJSON(cred *Credential, url, method string, body any) (js
 	}
 	req, errReq := http.NewRequestWithContext(c.opts.Context, method, url, strings.NewReader(string(encoded)))
 	if errReq != nil {
-		return nil, fmt.Errorf("build request: %w", errReq)
+		return nil, fmt.Errorf("build request")
 	}
 	c.applyBillingHeaders(req, cred)
 	return c.doJSON(req)

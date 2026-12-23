@@ -64,10 +64,10 @@ func saveAuthFileInto(dirs []string, createFirst bool, callbackID, fileName stri
 	// 否则磁盘上的 uid 与宿主登记键不一致，Windows 上会多出一条重复账号。
 	aligned, errSave := hostbridge.SaveAuth(callbackID, name, raw)
 	if errSave == nil {
-		logger.Info("授权文件 %s 已通过宿主接口保存", name)
+		logger.Info("授权文件已通过宿主接口保存")
 		return nil
 	}
-	logger.Debug("宿主授权保存失败（%s）：%v", name, errSave)
+	logger.Debug("宿主授权保存失败，尝试写入磁盘")
 
 	for i, dir := range dirs {
 		fi, errStat := os.Stat(dir)
@@ -82,11 +82,11 @@ func saveAuthFileInto(dirs []string, createFirst bool, callbackID, fileName stri
 			continue
 		}
 		if errWrite := os.WriteFile(filepath.Join(dir, name), aligned, 0o600); errWrite == nil {
-			logger.Info("授权文件 %s 已保存到磁盘", name)
+			logger.Info("授权文件已保存到磁盘")
 			return nil
 		}
 	}
-	return fmt.Errorf("host.auth.save 不可用且落盘失败（%s）", name)
+	return fmt.Errorf("host.auth.save 不可用且落盘失败")
 }
 
 // sanitizeAuthFileName 把供应商给的凭证文件名收敛成一个安全的基名。

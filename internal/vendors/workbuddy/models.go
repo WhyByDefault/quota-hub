@@ -661,7 +661,7 @@ func (c *Client) probeV3Config(region Region, userAgent string) ([]ModelInfo, er
 	endpoints := GetEndpoints(region)
 	req, errReq := http.NewRequestWithContext(c.opts.Context, http.MethodGet, endpoints.ChatBase+v3ConfigPath, nil)
 	if errReq != nil {
-		return nil, fmt.Errorf("build v3 config request: %w", errReq)
+		return nil, fmt.Errorf("build v3 config request")
 	}
 	c.applyV3ConfigHeaders(req, cred, userAgent)
 
@@ -672,7 +672,7 @@ func (c *Client) probeV3Config(region Region, userAgent string) ([]ModelInfo, er
 
 	var payload v3ConfigResponse
 	if errUnmarshal := json.Unmarshal(data, &payload); errUnmarshal != nil {
-		return nil, fmt.Errorf("decode v3 config: %w", errUnmarshal)
+		return nil, fmt.Errorf("decode v3 config")
 	}
 	models := make([]ModelInfo, 0, len(payload.Models))
 	for _, entry := range payload.Models {
@@ -722,7 +722,7 @@ func (c *Client) probeEnterpriseModels(region Region) ([]ModelInfo, error) {
 	for _, path := range paths {
 		req, errReq := http.NewRequestWithContext(c.opts.Context, http.MethodGet, endpoints.ChatBase+path, nil)
 		if errReq != nil {
-			lastErr = errReq
+			lastErr = fmt.Errorf("构建 WorkBuddy 企业模型请求失败")
 			continue
 		}
 		c.applyV3ConfigHeaders(req, cred, codeBuddyIDEUA)
@@ -739,7 +739,7 @@ func (c *Client) probeEnterpriseModels(region Region) ([]ModelInfo, error) {
 
 		var payload enterpriseModelsResponse
 		if errUnmarshal := json.Unmarshal(data, &payload); errUnmarshal != nil {
-			lastErr = fmt.Errorf("decode enterprise models: %w", errUnmarshal)
+			lastErr = fmt.Errorf("decode enterprise models")
 			continue
 		}
 		return parseEnterpriseModels(payload), nil

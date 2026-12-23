@@ -135,11 +135,9 @@ func pollLoginTicket(ctx context.Context, logins core.LoginSessions, sessionID s
 		return nil, core.ToPluginError(errFetch)
 	}
 	if !result.Ready {
-		message := "等待用户在新的浏览器标签页里完成华为云登录…"
-		if result.Note != "" {
-			message += "（上游：" + result.Note + "）"
-		}
-		return &pluginapi.AuthLoginPollResponse{Status: pluginapi.AuthLoginStatusPending, Message: message}, nil
+		return &pluginapi.AuthLoginPollResponse{
+			Status: pluginapi.AuthLoginStatusPending, Message: "等待用户在新的浏览器标签页里完成华为云登录…",
+		}, nil
 	}
 
 	logins.Delete(sessionID)
@@ -202,8 +200,6 @@ type ticketPollResult struct {
 	Credentials *ticketCredentials
 	// Ready 表示上游已经下发可用的 AK/SK + security_token。
 	Ready bool
-	// Note 是上游原话（不含票据与密钥），用于回答「到底卡在哪一步」。
-	Note string
 }
 
 // fetchTicketCredentials 用 ticket/secret 查登录票据，换 AK/SK。
@@ -215,7 +211,7 @@ func fetchTicketCredentials(ctx context.Context, ticketURL, ticketID, secret str
 	path := ticketURL + "?ticket_id=" + url.QueryEscape(ticketID) + "&secret=" + url.QueryEscape(secret)
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
 	if errReq != nil {
-		return ticketPollResult{}, errReq
+		return ticketPollResult{}, core.SummarizeTransportError(errReq)
 	}
 	req.Header.Set("plugin-name", PluginName)
 	req.Header.Set("plugin-version", PluginVersion)
@@ -223,56 +219,28 @@ func fetchTicketCredentials(ctx context.Context, ticketURL, ticketID, secret str
 	client := hostbridge.Client(ctx, 30*time.Second)
 	resp, errDo := client.Do(req)
 	if errDo != nil {
-		return ticketPollResult{}, fmt.Errorf("poll login ticket failed: %w", errDo)
+		return ticketPollResult{}, core.SummarizeTransportError(errDo)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if errRead != nil {
 		// 半截 body 不能当完整响应交给解析层：网络问题会被误报成业务错误。
-		return ticketPollResult{}, fmt.Errorf("read ticket poll response: %w", errRead)
+		return ticketPollResult{}, core.SummarizeTransportError(errRead)
 	}
 	if resp.StatusCode >= 400 {
-		note := describeUpstream(resp.StatusCode, body)
-		logger.Debug("codearts：票据未就绪 %s", note)
-		return ticketPollResult{Note: note}, nil
+		logger.Debug("codearts：票据未就绪（状态=%d，响应=%d 字节）", resp.StatusCode, len(body))
+		return ticketPollResult{}, nil
 	}
 
 	creds, errParse := decodeTokenResponse(body)
 	if errParse != nil {
-		return ticketPollResult{}, errParse
+		return ticketPollResult{}, &core.Failure{Kind: core.FailureKindTransient, Status: http.StatusBadGateway, Msg: "CodeArts 上游票据响应格式无效"}
 	}
 	if creds.AccessKeyID == "" || creds.SecretAccessKey == "" || creds.SecurityToken == "" {
-		return ticketPollResult{Note: describeUpstream(resp.StatusCode, body)}, nil
+		return ticketPollResult{}, nil
 	}
 	return ticketPollResult{Ready: true, Credentials: creds}, nil
-}
-
-// describeUpstream 把上游回应压成一句可展示的话。
-//
-// 优先取云厂商标准的 error_code / error_msg；非 JSON 正文截断到 160 字。
-// 正文里不含票据与密钥（那是请求参数），可以安全展示给用户。
-func describeUpstream(status int, body []byte) string {
-	var envelope struct {
-		Code string `json:"error_code"`
-		Msg  string `json:"error_msg"`
-	}
-	if err := json.Unmarshal(body, &envelope); err == nil && (envelope.Msg != "" || envelope.Code != "") {
-		joined := core.FirstNonEmpty(envelope.Msg, envelope.Code)
-		if envelope.Code != "" && envelope.Msg != "" {
-			joined = envelope.Code + " " + envelope.Msg
-		}
-		return "HTTP " + strconv.Itoa(status) + " " + joined
-	}
-	trimmed := strings.TrimSpace(string(body))
-	if len(trimmed) > 160 {
-		// 按字符边界截断：上游错误正文常是中文。
-		trimmed = core.TrimToBytes(trimmed, 160) + "…"
-	}
-	if trimmed == "" {
-		return "HTTP " + strconv.Itoa(status)
-	}
-	return "HTTP " + strconv.Itoa(status) + " " + trimmed
 }
 
 // CallbackInfo 是华为云 localhost 回调里带回来的信息。
@@ -307,7 +275,7 @@ func ParseCallback(rawURL string) (*CallbackInfo, error) {
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse callback url: %w", err)
+		return nil, fmt.Errorf("回调链接格式无效")
 	}
 	if !strings.EqualFold(u.Scheme, "http") || !isLoopbackHost(u.Hostname()) || u.Path != LocalCallbackPath {
 		return nil, fmt.Errorf("不是本机回调地址（应为 http://127.0.0.1<port>%s）", LocalCallbackPath)
@@ -451,7 +419,7 @@ func requestTokenCredentials(ctx context.Context, form url.Values, dpopJWK map[s
 
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if errReq != nil {
-		return nil, errReq
+		return nil, fmt.Errorf("构建 CodeArts 上游请求失败")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("DPoP", proof)
@@ -459,14 +427,14 @@ func requestTokenCredentials(ctx context.Context, form url.Values, dpopJWK map[s
 	client := hostbridge.Client(ctx, 30*time.Second)
 	resp, errDo := client.Do(req)
 	if errDo != nil {
-		return nil, fmt.Errorf("token request failed: %w", errDo)
+		return nil, core.SummarizeTransportError(errDo)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if errRead != nil {
 		// 半截 body 不能当完整响应交给解析层：网络问题会被误报成业务错误。
-		return nil, fmt.Errorf("read token response: %w", errRead)
+		return nil, core.SummarizeTransportError(errRead)
 	}
 	if resp.StatusCode >= 400 {
 		return nil, Classify(resp.StatusCode, string(body))
@@ -506,7 +474,7 @@ func decodeTokenResponse(body []byte) (*ticketCredentials, error) {
 		} `json:"credentials"`
 	}
 	if err := json.Unmarshal(body, &res); err != nil {
-		return nil, fmt.Errorf("decode token response: %w", err)
+		return nil, fmt.Errorf("decode token response")
 	}
 	return &ticketCredentials{
 		UserName:        res.UserName,

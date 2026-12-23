@@ -143,16 +143,16 @@ func pollDeviceToken(ctx context.Context, entry *pendingLogin) (token, refreshTo
 		endpoints.PollEndpoint, url.QueryEscape(entry.nonce), url.QueryEscape(entry.verifier))
 	req, errRequest := http.NewRequestWithContext(ctx, http.MethodGet, pollURL, nil)
 	if errRequest != nil {
-		return "", "", false, errRequest
+		return "", "", false, fmt.Errorf("Qoder 授权轮询地址无效")
 	}
 	resp, errDo := hostbridge.Client(ctx, loginHTTPTimeout).Do(req)
 	if errDo != nil {
-		return "", "", false, errDo
+		return "", "", false, WrapTransportError(errDo)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, errRead := readQoderResponseBody(resp.Body)
 	if errRead != nil {
-		return "", "", false, fmt.Errorf("读取上游 poll 响应失败：%w", errRead)
+		return "", "", false, WrapTransportError(errRead)
 	}
 
 	switch resp.StatusCode {
@@ -161,12 +161,12 @@ func pollDeviceToken(ctx context.Context, entry *pendingLogin) (token, refreshTo
 		return "", "", true, nil
 	case http.StatusOK:
 	default:
-		return "", "", false, fmt.Errorf("上游 poll 返回 HTTP %d：%s", resp.StatusCode, summarizeBody(body))
+		return "", "", false, NewUpstreamError(resp.StatusCode, string(body))
 	}
 
 	var payload map[string]any
 	if errUnmarshal := json.Unmarshal(body, &payload); errUnmarshal != nil {
-		return "", "", false, fmt.Errorf("上游 poll 响应不是合法 JSON：%w", errUnmarshal)
+		return "", "", false, fmt.Errorf("Qoder 授权轮询响应格式无效")
 	}
 	deviceToken, _ := payload["token"].(string)
 	deviceToken = strings.TrimSpace(deviceToken)
@@ -299,13 +299,6 @@ func sanitizeAuthID(value string) string {
 	}
 	return out
 }
-
-// summarizeBody 截断响应正文用于错误信息。
-func summarizeBody(body []byte) string {
-	return core.Truncate(string(body), 200)
-}
-
-// 编译期确认 bridge 的凭证解析在本包可用（登录落盘要用它解回 token）。
 
 // 本文件实现 Qoder 的凭证续期（校验 + 刷新）。
 //

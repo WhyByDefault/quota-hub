@@ -105,7 +105,7 @@ func (c *workspaceCache) models(ctx context.Context, cred *Credential, baseURLOv
 	}
 	entry := c.entries[key]
 	if errFetch != nil || len(models) == 0 {
-		logger.Debug("minimax 工作区模型：拉取失败（%s）：%v", key, errFetch)
+		logger.Debug("minimax 工作区模型：拉取失败（%T）", errFetch)
 		entry.lastFail = now
 		c.entries[key] = entry
 		return entry.models

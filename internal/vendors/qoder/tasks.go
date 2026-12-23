@@ -289,17 +289,17 @@ func quotaBearerToken(ctx context.Context, cred *Credential) (string, error) {
 func httpGetBearerJSON(ctx context.Context, endpoint, token string) (map[string]any, error) {
 	req, errRequest := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if errRequest != nil {
-		return nil, NewError("invalid_request", errRequest.Error(), http.StatusBadRequest)
+		return nil, NewError("invalid_request", "额度请求地址无效", http.StatusBadRequest)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, errDo := hostbridge.Client(ctx, quotaHTTPTimeout).Do(req)
 	if errDo != nil {
-		return nil, NewError("qoder_upstream_transient", errDo.Error(), http.StatusBadGateway)
+		return nil, core.SummarizeTransportError(errDo)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, errRead := readQoderResponseBody(resp.Body)
 	if errRead != nil {
-		return nil, NewError("qoder_upstream_error", errRead.Error(), http.StatusBadGateway)
+		return nil, NewError("qoder_upstream_error", "读取额度响应失败", http.StatusBadGateway)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		status := http.StatusBadGateway
@@ -307,11 +307,11 @@ func httpGetBearerJSON(ctx context.Context, endpoint, token string) (map[string]
 			status = http.StatusUnauthorized
 		}
 		return nil, NewError("qoder_upstream_error",
-			fmt.Sprintf("额度接口返回 HTTP %d: %s", resp.StatusCode, core.Truncate(string(body), 300)), status)
+			fmt.Sprintf("额度接口返回 HTTP %d", resp.StatusCode), status)
 	}
 	var result map[string]any
 	if errUnmarshal := json.Unmarshal(body, &result); errUnmarshal != nil {
-		return nil, NewError("qoder_upstream_error", "额度接口返回的不是 JSON: "+errUnmarshal.Error(), http.StatusBadGateway)
+		return nil, NewError("qoder_upstream_error", "额度接口响应格式无效", http.StatusBadGateway)
 	}
 	return result, nil
 }
@@ -583,8 +583,6 @@ type campaignInfo struct {
 	RequiredAchievementKey string `json:"requiredAchievementKey"`
 	// AchievementCompleted 报告该成就是否已完成。
 	AchievementCompleted bool `json:"achievementCompleted"`
-	// UnavailableReason 是上游给出的不可领取原因。
-	UnavailableReason string `json:"unavailableReason"`
 }
 
 // claimResponse 是领取响应。
@@ -601,9 +599,8 @@ type claimResponse struct {
 	// 参考实现 qoder2api-hub 记录：同一人多账号会被判重，返回
 	// SAME_PERSON_ALREADY_CLAIMED（官方按「人」而非「账号」去重）。
 	FailureCode string `json:"failureCode"`
-	// ErrorCode / ErrorMessage 是上游错误体的另一种形态。
-	ErrorCode    string `json:"errorCode"`
-	ErrorMessage string `json:"errorMessage"`
+	// ErrorCode 是上游错误体的另一种机器可读字段。
+	ErrorCode string `json:"errorCode"`
 }
 
 // rewardResponse 是单个活动的发放状态（只读回查）。
@@ -675,15 +672,20 @@ var checkinNow = func() time.Time { return time.Now().In(campaignZone) }
 // 的活动，把它当成「今日已领取」就会显示假性成功，而当日窗口随后开启时
 // 已经错过——官方不补领，积分就此永久丢失。
 func campaignsCheckin(ctx context.Context, region Region, bearer string, identity MachineIdentity, result *CheckinResult) *CheckinResult {
-	status, body, raw := doCheckinRequest(ctx, region, http.MethodGet, "/sash/api/v1/me/campaigns", bearer, identity, nil)
+	status, body, errRequest := doCheckinRequest(ctx, region, http.MethodGet, "/sash/api/v1/me/campaigns", bearer, identity, nil)
+	if errRequest != nil {
+		result.Message = "查询活动失败：" + errRequest.Error()
+		result.NotRecorded = true
+		return result
+	}
 	if status != http.StatusOK {
-		result.Message = fmt.Sprintf("查询活动失败 HTTP %d: %s", status, core.Truncate(raw, 300))
+		result.Message = fmt.Sprintf("查询活动失败（HTTP %d）", status)
 		result.NotRecorded = true
 		return result
 	}
 	list, okList := body.(map[string]any)
 	if !okList {
-		result.Message = fmt.Sprintf("活动列表格式异常: %s", core.Truncate(raw, 300))
+		result.Message = "活动列表格式异常"
 		result.NotRecorded = true
 		return result
 	}
@@ -775,7 +777,7 @@ func campaignsCheckin(ctx context.Context, region Region, bearer string, identit
 			// 其它状态（如上游风控标记）：如实报告，不当成已领。
 			result.Status = CheckinNoCampaign
 			result.NotRecorded = true
-			result.Message = fmt.Sprintf("活动状态 %s，未领取%s", current.ClaimStatus, unavailableSuffix(current))
+			result.Message = "当前活动不可领取"
 			return result
 		}
 	}
@@ -850,11 +852,17 @@ func claimCampaign(ctx context.Context, region Region, bearer string, identity M
 	hadQuotaBefore := errBefore == nil
 
 	claimPath := fmt.Sprintf("/sash/api/v1/me/campaigns/%s/claim", target.CampaignID)
-	status, body, raw := doCheckinRequest(ctx, region, http.MethodPost, claimPath, bearer, identity, nil)
+	status, body, errRequest := doCheckinRequest(ctx, region, http.MethodPost, claimPath, bearer, identity, nil)
+	if errRequest != nil {
+		result.Status = CheckinError
+		result.NotRecorded = true
+		result.Message = "领取失败：" + errRequest.Error()
+		return result
+	}
 	if status != http.StatusOK {
 		result.Status = CheckinError
 		result.NotRecorded = true
-		result.Message = fmt.Sprintf("领取失败 HTTP %d: %s", status, core.Truncate(raw, 300))
+		result.Message = fmt.Sprintf("领取失败（HTTP %d）", status)
 		return result
 	}
 	var claim claimResponse
@@ -862,7 +870,7 @@ func claimCampaign(ctx context.Context, region Region, bearer string, identity M
 	if json.Unmarshal(encoded, &claim) != nil {
 		result.Status = CheckinError
 		result.NotRecorded = true
-		result.Message = fmt.Sprintf("领取响应格式异常: %s", core.Truncate(raw, 300))
+		result.Message = "领取响应格式异常"
 		return result
 	}
 	switch strings.ToUpper(claim.Status) {
@@ -878,7 +886,10 @@ func claimCampaign(ctx context.Context, region Region, bearer string, identity M
 		// 官方按「人」去重：同一人多账号时只允许领一份。
 		result.Status = CheckinBlocked
 		result.NotRecorded = true
-		result.Message = fmt.Sprintf("上游以风控去重为由拒绝发放%s", claimFailureSuffix(claim))
+		result.Message = "上游以风控去重为由拒绝发放"
+		if claim.FailureCode == "SAME_PERSON_ALREADY_CLAIMED" || claim.ErrorCode == "SAME_PERSON_ALREADY_CLAIMED" {
+			result.Message += "（SAME_PERSON_ALREADY_CLAIMED）"
+		}
 		return result
 	case "ALREADY_CLAIMED", "REPLAYED":
 		result.Status = CheckinAlreadyClaimed
@@ -893,7 +904,7 @@ func claimCampaign(ctx context.Context, region Region, bearer string, identity M
 	case "":
 		result.Status = CheckinError
 		result.NotRecorded = true
-		result.Message = fmt.Sprintf("领取响应缺少状态: %s", core.Truncate(raw, 300))
+		result.Message = "领取响应缺少状态"
 		return result
 	default:
 		if strings.Contains(strings.ToUpper(claim.FailureCode), "ACHIEVEMENT") ||
@@ -905,7 +916,7 @@ func claimCampaign(ctx context.Context, region Region, bearer string, identity M
 		}
 		result.Status = CheckinNoCampaign
 		result.NotRecorded = true
-		result.Message = fmt.Sprintf("上游状态 %s，未领取%s", claim.Status, claimFailureSuffix(claim))
+		result.Message = "上游未确认领取"
 		return result
 	}
 }
@@ -955,8 +966,8 @@ func confirmClaim(ctx context.Context, region Region, bearer string, identity Ma
 // 对已领取的返回 CLAIMED + grantedAt。
 func readCampaignReward(ctx context.Context, region Region, bearer string, identity MachineIdentity, campaignID string) (bool, int) {
 	path := fmt.Sprintf("/sash/api/v1/me/campaigns/%s/reward", campaignID)
-	status, body, _ := doCheckinRequest(ctx, region, http.MethodGet, path, bearer, identity, nil)
-	if status != http.StatusOK {
+	status, body, errRequest := doCheckinRequest(ctx, region, http.MethodGet, path, bearer, identity, nil)
+	if errRequest != nil || status != http.StatusOK {
 		return false, 0
 	}
 	var reward rewardResponse
@@ -986,20 +997,6 @@ func readAddonQuotaTotal(ctx context.Context, region Region, bearer string) (flo
 		return 0, nil
 	}
 	return toFloat(bucket, "total"), nil
-}
-
-// claimFailureSuffix 拼出上游拒绝原因后缀。
-func claimFailureSuffix(claim claimResponse) string {
-	switch {
-	case claim.FailureCode != "":
-		return "：" + claim.FailureCode
-	case claim.ErrorCode != "":
-		return "：" + claim.ErrorCode
-	case claim.ErrorMessage != "":
-		return "：" + claim.ErrorMessage
-	default:
-		return ""
-	}
 }
 
 // campaignWindowCovers 判断活动窗口是否覆盖给定时刻。
@@ -1063,14 +1060,6 @@ func achievementMessage(campaign *campaignInfo) string {
 	return "需先完成指定成就才能领取"
 }
 
-// unavailableSuffix 拼出上游给出的不可领取原因后缀。
-func unavailableSuffix(campaign *campaignInfo) string {
-	if campaign.UnavailableReason != "" {
-		return "：" + campaign.UnavailableReason
-	}
-	return ""
-}
-
 // readDailyCheckinStats 只读 legacy 统计（绝不通过它领取）。
 //
 // 该接口对未领取日也返回 409，因此它的 status 不能用来判断「是否已领取」；
@@ -1080,8 +1069,8 @@ func unavailableSuffix(campaign *campaignInfo) string {
 // 那不是「连续 0 天」，而是这条统计线已经停用——此时不展示，避免用户
 // 以为自己从没领过。
 func readDailyCheckinStats(ctx context.Context, region Region, bearer string, identity MachineIdentity, result *CheckinResult) {
-	status, body, _ := doCheckinRequest(ctx, region, http.MethodGet, "/sash/api/v1/me/daily-check-in/status", bearer, identity, nil)
-	if status != http.StatusOK {
+	status, body, errRequest := doCheckinRequest(ctx, region, http.MethodGet, "/sash/api/v1/me/daily-check-in/status", bearer, identity, nil)
+	if errRequest != nil || status != http.StatusOK {
 		return
 	}
 	var parsed dailyCheckinStatus
@@ -1160,21 +1149,21 @@ func checkinBase(region Region) string {
 	return GetEndpoints(region).SashBase
 }
 
-// doCheckinRequest 发送签到相关请求，返回 (状态码, 解析后的 JSON, 原始正文)。
-func doCheckinRequest(ctx context.Context, region Region, method, path, bearer string, identity MachineIdentity, reqBody any) (int, any, string) {
+// doCheckinRequest 发送签到请求，返回状态码、解析后的 JSON 和脱敏错误。
+func doCheckinRequest(ctx context.Context, region Region, method, path, bearer string, identity MachineIdentity, reqBody any) (int, any, error) {
 	base := checkinBase(region)
 	url := base + path
 	var body io.Reader
 	if reqBody != nil {
 		encoded, errMarshal := json.Marshal(reqBody)
 		if errMarshal != nil {
-			return 0, nil, "encode request: " + errMarshal.Error()
+			return 0, nil, fmt.Errorf("编码 Qoder 签到请求失败")
 		}
 		body = bytes.NewReader(encoded)
 	}
 	req, errRequest := http.NewRequestWithContext(ctx, method, url, body)
 	if errRequest != nil {
-		return 0, nil, fmt.Sprintf("build request: %v", errRequest)
+		return 0, nil, fmt.Errorf("构建 Qoder 签到请求失败")
 	}
 	for key, value := range checkinHeaders(bearer, identity) {
 		req.Header.Set(key, value)
@@ -1188,16 +1177,18 @@ func doCheckinRequest(ctx context.Context, region Region, method, path, bearer s
 	}
 	resp, errDo := hostbridge.Client(ctx, checkinHTTPTimeout).Do(req)
 	if errDo != nil {
-		return 0, nil, fmt.Sprintf("do request: %v", errDo)
+		return 0, nil, core.SummarizeTransportError(errDo)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, errRead := readQoderResponseBody(resp.Body)
 	if errRead != nil {
-		return resp.StatusCode, nil, "read response: " + errRead.Error()
+		return resp.StatusCode, nil, fmt.Errorf("读取 Qoder 签到响应失败（HTTP %d）：%w", resp.StatusCode, WrapTransportError(errRead))
 	}
 	var parsed any
-	if len(data) > 0 {
-		_ = json.Unmarshal(data, &parsed)
+	if len(data) > 0 && resp.StatusCode == http.StatusOK {
+		if err := json.Unmarshal(data, &parsed); err != nil {
+			return resp.StatusCode, nil, fmt.Errorf("Qoder 签到响应格式无效")
+		}
 	}
-	return resp.StatusCode, parsed, string(data)
+	return resp.StatusCode, parsed, nil
 }

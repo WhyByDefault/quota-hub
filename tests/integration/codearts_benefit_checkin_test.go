@@ -59,7 +59,7 @@ func TestCodeArtsBenefitCheckinThroughManagement(t *testing.T) {
 			}
 			wantMessage, wantStatus, wantClaims := "领取当日免费福利 Token", "success", int32(1)
 			if failBenefit {
-				wantMessage, wantStatus, wantClaims = "benefit not found", "error", 0
+				wantMessage, wantStatus, wantClaims = "缺少免费福利配额", "error", 0
 			}
 			if !strings.Contains(entry.Message, wantMessage) || claims.Load() != wantClaims {
 				t.Fatalf("unexpected benefit result: %+v, claims=%d", entry, claims.Load())

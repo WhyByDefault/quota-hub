@@ -473,7 +473,7 @@ func (s *SessionStore) completeLogin(ctx context.Context, matched *PendingSessio
 	if refreshToken != "" {
 		newAccess, newRefresh, exp, errEx := exchangeTraeToken(ctx, authHost, clientID, uid, refreshToken)
 		if errEx != nil {
-			logger.Error("trae：回调换令牌告警：%v，回退使用原凭证", errEx)
+			logger.Error("trae：回调换令牌失败（%T），回退使用原凭证", errEx)
 		} else {
 			accessToken = newAccess
 			if newRefresh != "" {
@@ -526,7 +526,7 @@ func (s *SessionStore) completeLogin(ctx context.Context, matched *PendingSessio
 	matched.AuthData = authData
 	matched.State = "success"
 
-	logger.Info("trae：授权成功，账号=%s（%s）供应商=%s", uid, nickname, matched.VendorID)
+	logger.Info("trae：授权成功（供应商=%s）", matched.VendorID)
 	return authData, nil
 }
 

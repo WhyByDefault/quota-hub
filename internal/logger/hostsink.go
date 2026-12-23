@@ -137,7 +137,7 @@ func (h *hostSink) noteOnce(err error) {
 		return
 	}
 	h.warned = true
-	fmt.Fprintf(os.Stderr, "[freetier] 宿主日志镜像不可用（%s）：%v\n", h.path, err)
+	fmt.Fprintf(os.Stderr, "[freetier] 宿主日志镜像不可用：%T\n", err)
 }
 
 // readyLocked 确保 sink 可用，顺带处理宿主轮转。调用方必须持有 host.mu。

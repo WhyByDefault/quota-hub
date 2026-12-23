@@ -103,7 +103,7 @@ func InitFile(enabled bool, dir string) error {
 
 	if fileSink != nil {
 		if errClose := fileSink.Close(); errClose != nil {
-			fmt.Fprintf(os.Stderr, "[freetier] close log file failed: %v\n", errClose)
+			fmt.Fprintf(os.Stderr, "[freetier] close log file failed: %T\n", errClose)
 		}
 		fileSink = nil
 		fileDay = ""
@@ -205,7 +205,7 @@ func log(lvl Level, label string, format string, args ...any) {
 		// 跨天时先切文件再写。
 		if day := now.Format("2006-01-02"); day != fileDay {
 			if errRotate := openLogFileLocked(now); errRotate != nil {
-				fmt.Fprintf(os.Stderr, "[freetier] rotate log file failed: %v\n", errRotate)
+				fmt.Fprintf(os.Stderr, "[freetier] rotate log file failed: %T\n", errRotate)
 			}
 		}
 		if fileSink != nil {

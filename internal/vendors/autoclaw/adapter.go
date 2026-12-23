@@ -171,7 +171,7 @@ func (v *adapter) ModelsForAuth(ctx context.Context, cred *core.Credential) ([]p
 	}
 	models, errModels := FetchModels(ctx, v.resolveBaseURL(), native.AccessTokenValue(), v.region)
 	if errModels != nil {
-		logger.Info("autoclaw：模型探测失败：%v", errModels)
+		logger.Info("autoclaw：模型探测失败：%T", errModels)
 		return nil, nil
 	}
 	return v.modelsToPluginAPI(models), nil

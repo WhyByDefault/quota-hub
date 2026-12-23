@@ -3,6 +3,7 @@ package qoder
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,8 +12,53 @@ import (
 
 	"freetier2api-plugin/cpasdk/pluginabi"
 	"freetier2api-plugin/cpasdk/pluginapi"
+	"freetier2api-plugin/internal/core"
 	"freetier2api-plugin/internal/hostbridge"
 )
+
+func TestCheckinRequestPreservesSafeFailureReason(t *testing.T) {
+	const marker = "synthetic-private-checkin-url"
+	hostbridge.Configure(func(_, _ string, _ any) (json.RawMessage, error) {
+		return nil, errors.New("host_call_failed: https://example.invalid/?secret=" + marker + ": Too Many Requests")
+	})
+	t.Cleanup(func() { hostbridge.Configure(nil) })
+	ctx := context.Background()
+	_, _, err := doCheckinRequest(ctx, RegionCN, http.MethodGet, "/sash/api/v1/me/campaigns", "", MachineIdentity{}, nil)
+	var failure *core.Failure
+	if !errors.As(err, &failure) || failure.HTTPStatus() != http.StatusTooManyRequests || strings.Contains(err.Error(), marker) {
+		t.Fatal("签到传输错误应保留分类并移除 URL")
+	}
+	result := campaignsCheckin(ctx, RegionCN, "", MachineIdentity{}, &CheckinResult{})
+	if !result.NotRecorded || !strings.Contains(result.Message, "上游请求失败") ||
+		strings.Contains(result.Message, marker) || strings.Contains(result.Message, "HTTP 0") {
+		t.Fatal("签到结果应保留可诊断的安全摘要")
+	}
+	hostbridge.Configure(func(_, _ string, _ any) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{"status_code": 200, "body": []byte("!" + marker)})
+	})
+	status, _, err := doCheckinRequest(ctx, RegionCN, http.MethodGet, "/sash/api/v1/me/campaigns", "", MachineIdentity{}, nil)
+	if status != http.StatusOK || err == nil || strings.Contains(err.Error(), marker) {
+		t.Fatal("解析失败应保留实际 HTTP 状态和固定摘要")
+	}
+}
+
+func TestQuotaAndCampaignsRedactHTTPBody(t *testing.T) {
+	const marker = "synthetic-private-qoder-body"
+	endpoints := GetEndpoints(RegionCN)
+	installStubHost(t, &stubUpstream{responses: map[string]testhostResponse{
+		"GET " + endpoints.QuotaEndpoint:                          {status: 403, body: marker},
+		"GET " + endpoints.SashBase + "/sash/api/v1/me/campaigns": {status: 500, body: marker},
+	}})
+	_, err := httpGetBearerJSON(context.Background(), endpoints.QuotaEndpoint, "synthetic-token")
+	pluginErr, ok := core.ToPluginError(err).(*core.PluginError)
+	if !ok || pluginErr.HTTPStatus != http.StatusUnauthorized || strings.Contains(pluginErr.Message, marker) {
+		t.Fatal("额度响应应保留凭证状态并移除正文")
+	}
+	result := campaignsCheckin(context.Background(), RegionCN, "synthetic-token", MachineIdentity{}, &CheckinResult{})
+	if !result.NotRecorded || strings.Contains(result.Message, marker) || !strings.Contains(result.Message, "500") {
+		t.Fatal("活动错误应保留 HTTP 状态且移除正文")
+	}
+}
 
 // Qoder 签到的行为测试。
 //

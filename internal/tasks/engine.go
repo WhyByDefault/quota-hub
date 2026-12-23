@@ -261,12 +261,12 @@ func (s *Service) forEachAccount(ctx context.Context, callbackID string, targets
 		Targets:       targets,
 		EnabledRealms: cfg.EnabledRealms,
 	})
-	for _, failure := range failures {
-		logger.Debug("跳过账号 %s：%s", core.FirstNonEmpty(failure.Entry.Name, failure.Entry.ID), failure.Message)
+	if len(failures) > 0 {
+		logger.Debug("跳过 %d 个不可用账号", len(failures))
 	}
 	for _, account := range accounts {
 		if errRun := fn(ctx, newAccountContext(account)); errRun != nil {
-			logger.Debug("账号 %s 任务失败：%v", core.FirstNonEmpty(account.Entry.Label, account.Entry.Name), errRun)
+			logger.Debug("账号任务失败（供应商=%s）：%T", account.Vendor.ID(), errRun)
 		}
 		if !core.SleepContext(ctx, accountGap) {
 			return
@@ -319,7 +319,7 @@ func (s *Service) runCheckinAll(ctx context.Context) {
 		}
 		result, errCheckin := s.Checkin(ctx, account.vendor, account.credential, CheckinTriggerSchedule)
 		if errCheckin != nil {
-			logger.Error("签到 %s：%v", account.label(), errCheckin)
+			logger.Error("签到 %s：失败（%T）", account.vendor.ID(), errCheckin)
 			return nil
 		}
 		switch {
@@ -327,11 +327,11 @@ func (s *Service) runCheckinAll(ctx context.Context) {
 			// 本次没真正领到（窗口未开启 / 领取被拒 / 未确认发放）。
 			// 用 Info 而不是 Error：上游窗口未开启是正常状态，不是故障；
 			// 但措辞要如实，别让它看起来像签到成功了。
-			logger.Info("签到 %s：未完成：%s", account.label(), result.Message)
+			logger.Info("签到 %s：未完成", account.vendor.ID())
 		case result.Already:
-			logger.Info("签到 %s：今天已签到", account.label())
+			logger.Info("签到 %s：今天已签到", account.vendor.ID())
 		default:
-			logger.Info("签到 %s：%s", account.label(), result.Message)
+			logger.Info("签到 %s：已完成", account.vendor.ID())
 		}
 		count++
 		return nil
@@ -359,23 +359,23 @@ func (s *Service) runScheduledFamily(ctx context.Context, kind string) {
 		if kind == core.TaskKindKeepalive {
 			result := s.keepaliveOne(ctx, "", account)
 			if !result.OK {
-				logger.Error("%s %s: %s", kind, account.label(), result.Message)
+				logger.Error("%s %s：失败", kind, account.vendor.ID())
 				failed++
 				return nil
 			}
-			logger.Info("%s %s: %s", kind, account.label(), result.Message)
+			logger.Info("%s %s：已完成", kind, account.vendor.ID())
 			done++
 			return nil
 		}
 		message, errRun := s.runScheduledForAccount(ctx, account, kind)
 		switch {
 		case errRun != nil:
-			logger.Error("%s %s: %v", kind, account.label(), errRun)
+			logger.Error("%s %s：失败（%T）", kind, account.vendor.ID(), errRun)
 			failed++
 		case message == "":
 			idle++
 		default:
-			logger.Info("%s %s: %s", kind, account.label(), message)
+			logger.Info("%s %s：已完成", kind, account.vendor.ID())
 			done++
 		}
 		return nil
@@ -678,7 +678,7 @@ func (s *Service) runQueueItems(callbackID string, concurrency int, seq int64) {
 
 		if preparer, okPreparer := core.As[core.TaskPreparer](target.vendor); okPreparer {
 			if accepted := preparer.PrepareTasks(ctx, target.credential); accepted > 0 {
-				logger.Debug("队列：已接受 %d 个任务（%s）", accepted, target.label())
+				logger.Debug("队列：已接受 %d 个任务（%s）", accepted, target.vendor.ID())
 				core.SleepContext(ctx, 1050*time.Millisecond)
 			}
 		}

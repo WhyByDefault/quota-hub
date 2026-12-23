@@ -69,25 +69,25 @@ func Save(vendor string, models any) {
 	}
 	raw, errMarshal := json.Marshal(models)
 	if errMarshal != nil {
-		logger.Debug("catalog：序列化 %s 模型快照失败：%v", vendor, errMarshal)
+		logger.Debug("catalog：序列化 %s 模型快照失败：%T", vendor, errMarshal)
 		return
 	}
 	payload, errSnapshot := json.Marshal(snapshot{Vendor: vendor, FetchedAt: time.Now().UTC(), Models: raw})
 	if errSnapshot != nil {
-		logger.Debug("catalog：封装 %s 模型快照失败：%v", vendor, errSnapshot)
+		logger.Debug("catalog：封装 %s 模型快照失败：%T", vendor, errSnapshot)
 		return
 	}
 	if errDir := os.MkdirAll(filepath.Dir(target), 0o755); errDir != nil {
-		logger.Debug("catalog：创建模型快照目录失败：%v", errDir)
+		logger.Debug("catalog：创建模型快照目录失败：%T", errDir)
 		return
 	}
 	tmp := target + ".tmp"
 	if errWrite := os.WriteFile(tmp, payload, 0o644); errWrite != nil {
-		logger.Debug("catalog：写入 %s 模型快照失败：%v", vendor, errWrite)
+		logger.Debug("catalog：写入 %s 模型快照失败：%T", vendor, errWrite)
 		return
 	}
 	if errRename := os.Rename(tmp, target); errRename != nil {
-		logger.Debug("catalog：落位 %s 模型快照失败：%v", vendor, errRename)
+		logger.Debug("catalog：落位 %s 模型快照失败：%T", vendor, errRename)
 		_ = os.Remove(tmp)
 	}
 }
@@ -107,14 +107,14 @@ func Load(vendor string, out any) bool {
 	}
 	var snap snapshot
 	if errUnmarshal := json.Unmarshal(raw, &snap); errUnmarshal != nil {
-		logger.Debug("catalog：%s 模型快照损坏：%v", vendor, errUnmarshal)
+		logger.Debug("catalog：%s 模型快照损坏：%T", vendor, errUnmarshal)
 		return false
 	}
 	if len(snap.Models) == 0 {
 		return false
 	}
 	if errModels := json.Unmarshal(snap.Models, out); errModels != nil {
-		logger.Debug("catalog：%s 模型快照结构不匹配：%v", vendor, errModels)
+		logger.Debug("catalog：%s 模型快照结构不匹配：%T", vendor, errModels)
 		return false
 	}
 	return true

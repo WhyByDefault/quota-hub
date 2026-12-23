@@ -472,7 +472,7 @@ func emitStreamChunk(callbackID, streamID string, payload []byte) error {
 		Payload:  payload,
 	})
 	if errCall != nil {
-		logger.Debug("推送流数据失败：%v", errCall)
+		logger.Debug("推送流数据失败：%T", errCall)
 	}
 	return errCall
 }
@@ -487,7 +487,7 @@ func closeStream(callbackID, streamID, failure string) {
 		payload["error"] = failure
 	}
 	if _, errCall := hostbridge.Call(callbackID, pluginabi.MethodHostStreamClose, payload); errCall != nil {
-		logger.Debug("关闭流失败：%v", errCall)
+		logger.Debug("关闭流失败：%T", errCall)
 	}
 }
 
@@ -516,14 +516,13 @@ func closeStreamWithError(callbackID, streamID string, errClose error) {
 		payload["error"] = message
 	}
 	if _, errCall := hostbridge.Call(callbackID, pluginabi.MethodHostStreamClose, payload); errCall != nil {
-		logger.Debug("关闭流失败：%v", errCall)
+		logger.Debug("关闭流失败：%T", errCall)
 	}
 }
 
 // streamErrorDetail 把供应商错误翻成宿主认的结构化错误。
 //
-// 消息优先用上游原文（诊断价值最高），状态码/可重试/等待秒数来自分类结果；
-// 完全无分类的错误返回 nil，由宿主按旧口径处理（此时 behavior 与修复前一致）。
+// 消息使用供应商提供的对外文案，状态码、重试标记和等待秒数来自分类结果。
 func streamErrorDetail(errClose error, message string) *pluginabi.Error {
 	pluginErr, okPlugin := core.ToPluginError(errClose).(*core.PluginError)
 	if !okPlugin || pluginErr == nil {
@@ -545,7 +544,7 @@ func streamErrorDetail(errClose error, message string) *pluginabi.Error {
 
 // streamFailureMessage 把错误转成给下游看的消息。
 //
-// 上游的原始错误信息比我们重写的更有诊断价值，因此优先透传。
+// 优先使用供应商为下游提供的错误文案。
 func streamFailureMessage(err error) string {
 	if err == nil {
 		return ""

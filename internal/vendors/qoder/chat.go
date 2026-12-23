@@ -634,7 +634,7 @@ func (d Delta) isEmpty() bool {
 func ExtractDelta(dataLine string) Delta {
 	var wrapper map[string]interface{}
 	if err := json.Unmarshal([]byte(dataLine), &wrapper); err != nil {
-		logger.Debug("[delta] unmarshal wrapper failed: %v, raw=%s", err, dataLine)
+		logger.Debug("[delta] unmarshal wrapper failed (%d bytes)", len(dataLine))
 		return Delta{}
 	}
 	// ---- 信封状态检查（第 3 步，hub iter_inner_sse 形态） ----
@@ -646,18 +646,18 @@ func ExtractDelta(dataLine string) Delta {
 	if raw, ok := wrapper["statusCodeValue"]; ok {
 		if status := toEnvelopeStatus(raw); status != 200 {
 			ue := NewUpstreamError(status, envelopeDetail(wrapper))
-			logger.Error("[delta] envelope statusCodeValue=%v -> %s", raw, ue.Message)
+			logger.Error("[delta] envelope status=%d", status)
 			return Delta{Err: ue}
 		}
 	}
 	inner, _ := wrapper["body"].(string)
 	if inner == "" {
-		logger.Debug("[delta] no body field, keys=%v, raw=%s", mapKeys(wrapper), dataLine)
+		logger.Debug("[delta] no body field (%d bytes)", len(dataLine))
 		return Delta{}
 	}
 	var innerJSON map[string]interface{}
 	if err := json.Unmarshal([]byte(inner), &innerJSON); err != nil {
-		logger.Debug("[delta] unmarshal inner failed: %v", err)
+		logger.Debug("[delta] unmarshal inner failed (%d bytes)", len(inner))
 		return Delta{}
 	}
 	// 先捕获顶层 usage（上游可能在最后一个 chunk 中与 choices 一起返回），
@@ -693,23 +693,15 @@ func ExtractDelta(dataLine string) Delta {
 	if code, ok := innerJSON["code"].(string); ok && code != "" && code != "0" {
 		msg, _ := innerJSON["message"].(string)
 		err := NewStreamBusinessError(fmt.Sprintf("upstream error code=%s: %s", code, msg))
-		logger.Error("[delta] %v", err)
+		logger.Error("[delta] upstream business error (%d bytes)", len(inner))
 		return Delta{Err: err}
 	}
 	// choices 与业务 code 均未命中且 usage > 0：维持返回 usage-only Delta（行为同修复前）
 	if usageIn > 0 || usageOut > 0 {
 		return Delta{InputTokens: usageIn, OutputTokens: usageOut}
 	}
-	logger.Debug("[delta] no valid choices found, inner=%s", inner)
+	logger.Debug("[delta] no valid choices found (%d bytes)", len(inner))
 	return Delta{}
-}
-
-func mapKeys(m map[string]interface{}) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	return keys
 }
 
 // toEnvelopeStatus 信封 statusCodeValue 可能是 int/float64/str，统一成 int
@@ -841,7 +833,7 @@ func readQoderResponseBody(body io.Reader) ([]byte, error) {
 func (c *BearerClient) callGet(ctx context.Context, fullURL string) (map[string]interface{}, error) {
 	pathSig, err := PathSigFrom(fullURL)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("Qoder 查询地址无效")
 	}
 	headers, err := c.buildHeaders(pathSig, "", "application/json", nil)
 	if err != nil {
@@ -849,29 +841,31 @@ func (c *BearerClient) callGet(ctx context.Context, fullURL string) (map[string]
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", fullURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("Qoder 查询地址无效")
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 	resp, err := hostbridge.Client(ctx, 15*time.Second).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, WrapTransportError(err)
 	}
 	defer resp.Body.Close()
 	data, errRead := readQoderResponseBody(resp.Body)
 	if errRead != nil {
-		return nil, fmt.Errorf("read qoder response: %w", errRead)
+		return nil, WrapTransportError(errRead)
 	}
 	if resp.StatusCode != 200 {
 		return nil, NewUpstreamError(resp.StatusCode, string(data))
 	}
 	// 成功响应只记长度：model/list 一次能回 40KB+，原样打 2000 字到 INFO
 	// 会让日志在每次目录刷新时膨胀几 KB，真正有用的错误行被埋掉。
-	logger.Debug("callGet %s 响应（%d 字节）", fullURL, len(data))
+	logger.Debug("callGet 响应（%d 字节）", len(data))
 	var result map[string]interface{}
-	err = json.Unmarshal(data, &result)
-	return result, err
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, fmt.Errorf("Qoder 查询响应格式无效")
+	}
+	return result, nil
 }
 
 // openStreamLines sends a POST, reads SSE lines, calls onLine for each non-empty line.
@@ -884,7 +878,7 @@ func (c *BearerClient) callGet(ctx context.Context, fullURL string) (map[string]
 func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, jsonBody interface{}, extra map[string]string, onLine func(string) bool) error {
 	pathSig, err := PathSigFrom(fullURL)
 	if err != nil {
-		return err
+		return fmt.Errorf("Qoder 流式请求地址无效")
 	}
 	plain, err := json.Marshal(jsonBody)
 	if err != nil {
@@ -912,7 +906,7 @@ func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, json
 		}
 		req, err := http.NewRequestWithContext(ctx, "POST", fullURL, strings.NewReader(bodyStr))
 		if err != nil {
-			return err
+			return fmt.Errorf("Qoder 流式请求地址无效")
 		}
 		for k, v := range headers {
 			req.Header.Set(k, v)
@@ -924,8 +918,8 @@ func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, json
 				return ctx.Err()
 			}
 			if IsTransientTransport(err) && attempt < TransientMaxRetries {
-				logger.Info("打开流时传输层瞬时错误 %s（第 %d/%d 次）：%s，%d 秒后重试",
-					fullURL, attempt+1, TransientMaxRetries+maxQueueWaits+1, err.Error(), attempt+1)
+				logger.Info("打开流时遇到传输层瞬时错误（第 %d/%d 次），%d 秒后重试",
+					attempt+1, TransientMaxRetries+maxQueueWaits+1, attempt+1)
 				continue
 			}
 			return WrapTransportError(err)
@@ -934,14 +928,14 @@ func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, json
 			body, errRead := readQoderResponseBody(resp.Body)
 			resp.Body.Close()
 			if errRead != nil {
-				return fmt.Errorf("read qoder stream response: %w", errRead)
+				return WrapTransportError(errRead)
 			}
 			detail := string(body)
 			if signal, queued := ParseQueueSignal(detail); queued && queueWaits < maxQueueWaits && ctx.Err() == nil {
 				wait := queueWaitFor(signal)
 				queueWaits++
-				logger.Info("上游排队模型 %s 打开流 %s（%s），等待 %s 后重试 %d/%d",
-					signal.ModelKey, fullURL, signal.QueueType, wait, queueWaits, maxQueueWaits)
+				logger.Info("打开流时上游要求排队，等待 %s 后重试 %d/%d",
+					wait, queueWaits, maxQueueWaits)
 				if !core.SleepContext(ctx, wait) {
 					return ctx.Err()
 				}
@@ -951,8 +945,8 @@ func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, json
 				return QueueSignalError(signal)
 			}
 			if IsTransientUpstream(resp.StatusCode, detail) && attempt < TransientMaxRetries {
-				logger.Info("打开流时上游 HTTP %d %s（第 %d/%d 次），%d 秒后重试",
-					resp.StatusCode, fullURL, attempt+1, TransientMaxRetries+maxQueueWaits+1, attempt+1)
+				logger.Info("打开流时上游 HTTP %d（第 %d/%d 次），%d 秒后重试",
+					resp.StatusCode, attempt+1, TransientMaxRetries+maxQueueWaits+1, attempt+1)
 				continue
 			}
 			return NewUpstreamError(resp.StatusCode, detail)
@@ -991,7 +985,7 @@ func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, json
 				return ctx.Err()
 			case err := <-errCh:
 				logger.Debug("流读取完成")
-				return err
+				return WrapTransportError(err)
 			case line := <-lineCh:
 				if line != "" {
 					// onLine 返回 false：消费方已置位 upstreamErr（信封错误帧），
@@ -1049,7 +1043,7 @@ func ExchangeJobToken(ctx context.Context, token, machineId, machineToken, machi
 
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, strings.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("Qoder 票据请求地址无效")
 	}
 	req.Header.Set("cosy-machinetoken", machineToken)
 	req.Header.Set("cosy-machinetype", machineType)
@@ -1067,19 +1061,21 @@ func ExchangeJobToken(ctx context.Context, token, machineId, machineToken, machi
 
 	resp, err := hostbridge.Client(ctx, 15*time.Second).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, WrapTransportError(err)
 	}
 	defer resp.Body.Close()
 	data, errRead := readQoderResponseBody(resp.Body)
 	if errRead != nil {
-		return nil, fmt.Errorf("read qoder job token response: %w", errRead)
+		return nil, WrapTransportError(errRead)
 	}
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("HTTP %d at jobToken body=%s", resp.StatusCode, summarizeBody(data))
+		return nil, NewUpstreamError(resp.StatusCode, string(data))
 	}
 	var result map[string]interface{}
-	err = json.Unmarshal(data, &result)
-	return result, err
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, fmt.Errorf("Qoder 票据响应格式无效")
+	}
+	return result, nil
 }
 
 const (
@@ -1460,25 +1456,26 @@ func FetchUserInfoWithToken(ctx context.Context, token string, region Region) (m
 	ep := GetEndpoints(region)
 	req, err := http.NewRequestWithContext(ctx, "GET", ep.UserinfoBase, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("Qoder 用户信息请求地址无效")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := hostbridge.Client(ctx, 15*time.Second).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, WrapTransportError(err)
 	}
 	defer resp.Body.Close()
 	var result map[string]interface{}
 	raw, errRead := readQoderResponseBody(resp.Body)
 	if errRead != nil {
-		return nil, fmt.Errorf("read qoder userinfo: %w", errRead)
+		return nil, WrapTransportError(errRead)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, NewUpstreamError(resp.StatusCode, string(raw))
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("Qoder 用户信息响应格式无效")
 	}
-	// DEBUG 用途排查原始 userinfo 响应结构：降为 Debug 级并截断至 500 字节，
-	// 默认日志级别不再落盘用户名/组织等 PII，保留低级别排查能力
-	logger.Debug("用户信息原文（%d 字节）：%s", len(raw), core.Truncate(string(raw), 500))
+	logger.Debug("用户信息响应已解析（%d 字节）", len(raw))
 	return result, nil
 }
 
@@ -1516,8 +1513,6 @@ type Model struct {
 // models 是所属 adapter 实例的模型索引，用于出站时把对外 slug 还原成上游 key；
 // 传 nil 时 Bridge 退回内置映射表（尚无索引的测试场景）。
 func NewBridge(ctx context.Context, pat string, region Region, templateBase map[string]interface{}, models *modelIndex) (*Bridge, error) {
-	// 注意：不要在这里打印凭证（哪怕是前缀）。插件日志会进入 CPA 进程日志，
-	// 账号标识只允许出现在成功建立会话后的非敏感字段里。
 	var identity AuthIdentity
 	var name, id string
 
@@ -1525,7 +1520,7 @@ func NewBridge(ctx context.Context, pat string, region Region, templateBase map[
 	if strings.HasPrefix(deviceToken, "dt-") {
 		userInfo, err := FetchUserInfoWithToken(ctx, deviceToken, region)
 		if err != nil {
-			return nil, fmt.Errorf("fetch user info: %w", err)
+			return nil, err
 		}
 		name = StrVal(userInfo, "name")
 		id = ResolveOAuthUserID(userInfo)
@@ -1545,7 +1540,7 @@ func NewBridge(ctx context.Context, pat string, region Region, templateBase map[
 		seed := FingerprintSeed("", pat)
 		jt, err := ExchangeJobToken(ctx, pat, DeriveMachineID(seed), DeriveMachineToken(seed), DeriveMachineType(seed), GetEndpoints(region).JobTokenURL)
 		if err != nil {
-			return nil, fmt.Errorf("exchangeJobToken: %w", err)
+			return nil, err
 		}
 		name = StrVal(jt, "name")
 		id = StrVal(jt, "id")
@@ -1559,13 +1554,11 @@ func NewBridge(ctx context.Context, pat string, region Region, templateBase map[
 		}
 	}
 
-	logger.Info("桥接会话：%s（%s）", name, id)
 	// 稳定设备指纹：优先 uid 派生（双区统一、重启不变），uid 缺失退回凭证种子
 	seed := FingerprintSeed(id, pat)
 	mid := DeriveMachineID(seed)
 	mtoken := DeriveMachineToken(seed)
 	mtype := DeriveMachineType(seed)
-	logger.Info("桥接指纹 machineid=%s（稳定派生）", mid)
 	sess, err := NewSession(identity, mid, mtoken, mtype)
 	if err != nil {
 		return nil, err
@@ -1589,15 +1582,10 @@ func (b *Bridge) ListAvailableModels(ctx context.Context) ([]Model, error) {
 	if err != nil {
 		return nil, err
 	}
-	// debug: 打印响应顶层 key
-	keys := make([]string, 0, len(resp))
-	for k := range resp {
-		keys = append(keys, k)
-	}
-	logger.Info("模型列表响应字段：%v（区域=%s）", keys, b.region)
+	logger.Debug("模型列表响应字段数=%d（区域=%s）", len(resp), b.region)
 	models := parseModels(resp)
 	if len(models) == 0 {
-		return nil, fmt.Errorf("%s -> empty model list, keys=%v", modelListURL, keys)
+		return nil, fmt.Errorf("qoder: empty model list (%d response fields)", len(resp))
 	}
 	// 目录外的活动模型（如 HungerG）由 adapter 探测权限后补上，见 models.go。
 	return models, nil
@@ -1764,7 +1752,7 @@ func (b *Bridge) CallQoderWithOpts(ctx context.Context, agent string, messages [
 	originalModel := model
 	model = b.resolveModel(agent, model)
 	if model != originalModel {
-		logger.Debug("模型映射 %s/%s → %s", agent, originalModel, model)
+		logger.Debug("已完成 Qoder 模型映射")
 	}
 	body := DeepCopyMap(b.templateBase)
 
@@ -1852,12 +1840,7 @@ func (b *Bridge) CallQoderWithOpts(ctx context.Context, agent string, messages [
 		"x-model-source": mcSource,
 	}
 
-	preview := prompt
-	if len(preview) > 80 {
-		preview = preview[:80] + "..."
-	}
-	logger.Info("callQoder 模型=%s 提示词=%s", model, preview)
-	logger.Debug("callQoder 请求体：%s", func() string { d, _ := json.Marshal(body); return string(d) }())
+	logger.Debug("callQoder 提示词=%d 字节，消息=%d 条", len(prompt), len(messages))
 
 	// ---- SSE 信封重试闸门（第 3 步，参照 hub should_retry_envelope /
 	// aggregate_with_envelope_retry）------------------------------------------
@@ -1885,14 +1868,14 @@ func (b *Bridge) CallQoderWithOpts(ctx context.Context, agent string, messages [
 				}
 				queueWaits++
 				wait = queueWaitFor(signal)
-				logger.Info("上游排队模型 %s（%s），等待 %s 后重开（排队等待 %d/%d）",
-					signal.ModelKey, signal.QueueType, wait, queueWaits, maxQueueWaits)
+				logger.Info("上游要求排队，等待 %s 后重开（排队等待 %d/%d）",
+					wait, queueWaits, maxQueueWaits)
 			}
 			if !core.SleepContext(ctx, wait) {
 				return lastErr
 			}
-			logger.Info("流内出错后重开上游（第 %d/%d 次）：%v",
-				attempt+1, TransientMaxRetries+maxQueueWaits+1, lastErr)
+			logger.Info("流内出错后重开上游（第 %d/%d 次）",
+				attempt+1, TransientMaxRetries+maxQueueWaits+1)
 		}
 		emitted := false
 		var upstreamErr error
@@ -1943,7 +1926,7 @@ func isRetryableStreamError(err error) bool {
 		if _, queued := QueueSignalFromError(err); queued {
 			return QueueMaxWaits() > 0
 		}
-		return IsTransientUpstream(ue.Status, ue.Detail)
+		return IsTransientUpstream(ue.Status, ue.detail)
 	}
 	return IsTransientTransport(err)
 }
@@ -2271,22 +2254,13 @@ func firstPositiveInt(current int, value interface{}) int {
 // QueueSignalError 是排队等待预算耗尽后的错误：等待一段时间后重试即可，
 // 与额度/凭证无关。
 func QueueSignalError(signal QueueSignal) *UpstreamError {
-	detail := "上游排队中"
-	if signal.ModelKey != "" {
-		detail = "上游模型 " + signal.ModelKey + " 排队中"
-	}
-	if signal.QueueType != "" {
-		detail += "（队列 " + signal.QueueType + "）"
-	}
-	detail += "，等待后重试即可"
+	const message = "Qoder 上游模型仍在排队，请稍后重试"
 	return &UpstreamError{
-		Status:  503,
-		Detail:  detail,
+		Status:  http.StatusServiceUnavailable,
+		Detail:  message,
 		ErrType: ErrTypeModelBusy,
-		Message: detail + "（不是额度或凭证问题；插件已按上游建议等待过，仍不可用）",
-		// 必须把信号本身带上：友好化后的文本里已经没有 isQueued 之类标记，
-		// 上层（isRetryableStreamError / 执行器）要靠这里判断“这是排队，不是瞬时故障”。
-		Queue: &signal,
+		Message: message,
+		Queue:   &signal,
 	}
 }
 
@@ -2301,7 +2275,7 @@ func QueueSignalFromError(err error) (QueueSignal, bool) {
 		if upstream.Queue != nil {
 			return *upstream.Queue, true
 		}
-		if signal, queued := ParseQueueSignal(upstream.Detail); queued {
+		if signal, queued := ParseQueueSignal(upstream.detail); queued {
 			return signal, true
 		}
 	}

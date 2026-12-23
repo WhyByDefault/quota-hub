@@ -78,7 +78,7 @@ func RequestLoginState(ctx context.Context, region Region) (state, authURL strin
 	// 上游要求 POST 带 JSON body（空对象即可）；不带 body 时部分节点返回异常。
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader("{}"))
 	if errReq != nil {
-		return "", "", fmt.Errorf("build login state request: %w", errReq)
+		return "", "", fmt.Errorf("build login state request")
 	}
 	applyLoginHeaders(req, region)
 
@@ -94,7 +94,7 @@ func RequestLoginState(ctx context.Context, region Region) (state, authURL strin
 		LoginURL string `json:"loginUrl"`
 	}
 	if errUnmarshal := json.Unmarshal(raw, &payload); errUnmarshal != nil {
-		return "", "", fmt.Errorf("decode login state: %w", errUnmarshal)
+		return "", "", fmt.Errorf("decode login state")
 	}
 	state = strings.TrimSpace(payload.State)
 	authURL = core.FirstNonEmpty(payload.URL, payload.AuthURL, payload.LoginURL)
@@ -110,7 +110,7 @@ func ExchangeLoginToken(ctx context.Context, region Region, state string) (acces
 	url := endpoints.ChatBase + "/v2/plugin/auth/token?state=" + url.QueryEscape(state)
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if errReq != nil {
-		return "", "", fmt.Errorf("build login token request: %w", errReq)
+		return "", "", fmt.Errorf("build login token request")
 	}
 	applyLoginHeaders(req, region)
 
@@ -123,7 +123,7 @@ func ExchangeLoginToken(ctx context.Context, region Region, state string) (acces
 		RefreshToken string `json:"refreshToken"`
 	}
 	if errUnmarshal := json.Unmarshal(raw, &payload); errUnmarshal != nil {
-		return "", "", fmt.Errorf("decode login token: %w", errUnmarshal)
+		return "", "", fmt.Errorf("decode login token")
 	}
 	if strings.TrimSpace(payload.AccessToken) == "" {
 		return "", "", fmt.Errorf("login token response has no accessToken")
@@ -137,7 +137,7 @@ func FetchLoginAccount(ctx context.Context, region Region, state, accessToken st
 	url := endpoints.ChatBase + "/v2/plugin/login/account?state=" + url.QueryEscape(state)
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if errReq != nil {
-		return LoginAccount{}, fmt.Errorf("build login account request: %w", errReq)
+		return LoginAccount{}, fmt.Errorf("build login account request")
 	}
 	applyLoginHeaders(req, region)
 	// 该端点用刚拿到的 token 鉴权（原项目同样带 Bearer）。
@@ -156,7 +156,7 @@ func FetchLoginAccount(ctx context.Context, region Region, state, accessToken st
 		EnterpriseID string `json:"enterpriseId"`
 	}
 	if errUnmarshal := json.Unmarshal(raw, &payload); errUnmarshal != nil {
-		return LoginAccount{}, fmt.Errorf("decode login account: %w", errUnmarshal)
+		return LoginAccount{}, fmt.Errorf("decode login account")
 	}
 	return LoginAccount{
 		UID:          strings.TrimSpace(payload.UID),
@@ -171,34 +171,45 @@ func doLoginRequest(req *http.Request) (json.RawMessage, error) {
 	client := hostbridge.Client(req.Context(), loginHTTPTimeout)
 	resp, errDo := client.Do(req)
 	if errDo != nil {
-		return nil, fmt.Errorf("login request: %w", errDo)
+		return nil, core.SummarizeTransportError(errDo)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if errRead != nil {
-		return nil, fmt.Errorf("read login response: %w", errRead)
-	}
-	if resp.StatusCode >= 400 {
-		return nil, enrichClassifyError(resp.StatusCode, string(body), resp.Header)
+		return nil, core.SummarizeTransportError(errRead)
 	}
 	var envelope struct {
 		Code int             `json:"code"`
 		Msg  string          `json:"msg"`
 		Data json.RawMessage `json:"data"`
 	}
-	if errUnmarshal := json.Unmarshal(body, &envelope); errUnmarshal != nil {
+	errUnmarshal := json.Unmarshal(body, &envelope)
+	code := strconv.Itoa(envelope.Code)
+	if resp.StatusCode >= 400 {
+		failure := enrichClassifyError(resp.StatusCode, string(body), resp.Header)
+		if errUnmarshal == nil && code == loginPendingCode {
+			failure.Code = loginPendingCode
+		}
+		return nil, failure
+	}
+	if errUnmarshal != nil {
 		// 部分登录接口直接返回裸对象（没有信封）。
 		return body, nil
 	}
 	if envelope.Code != 0 {
+		// 旧端点可能用非标准业务码搭配完整的固定待授权文案。
+		if resp.StatusCode == http.StatusOK && hasLoginPendingMessage(envelope.Msg) {
+			code = loginPendingCode
+		}
 		// 关键：**不能**把所有非 0 业务码都当成失败。
 		// 上游用 11217 + "login ing..." 表示「授权尚未完成」，这是轮询期间的
 		// 正常状态；当成失败会让用户看到"授权失败"而实际上只差一步。
 		return nil, &core.Failure{
 			Kind:   core.FailureKindClient,
 			Status: resp.StatusCode,
-			Msg:    fmt.Sprintf("%s %s", strconv.Itoa(envelope.Code), strings.TrimSpace(envelope.Msg)),
+			Code:   code,
+			Msg:    "WorkBuddy 上游登录请求失败",
 		}
 	}
 	if len(envelope.Data) > 0 && string(envelope.Data) != "null" {
@@ -233,21 +244,17 @@ func IsLoginPending(err error) bool {
 	if !errors.As(err, &upstreamErr) {
 		return false
 	}
-	if upstreamErr.Status == http.StatusNotFound {
+	return upstreamErr.Status == http.StatusNotFound || upstreamErr.Code == loginPendingCode
+}
+
+// hasLoginPendingMessage 在生成公开摘要前识别上游的待授权提示。
+func hasLoginPendingMessage(message string) bool {
+	switch strings.ToLower(strings.TrimSpace(message)) {
+	case "login ing", "login ing...", "11217:login ing", "11217:login ing...":
 		return true
+	default:
+		return false
 	}
-	message := strings.ToLower(upstreamErr.Msg)
-	// 11217 是上游「登录进行中」的业务码；"login ing" 是它的固定文案。
-	// 二者都表示用户还没在浏览器里完成授权，应继续轮询而不是报失败。
-	if strings.Contains(message, loginPendingCode) {
-		return true
-	}
-	for _, marker := range []string{"login ing", "pending", "not authorized", "waiting", "authorizing"} {
-		if strings.Contains(message, marker) {
-			return true
-		}
-	}
-	return false
 }
 
 // loginPendingCode 是上游「授权尚未完成」的业务码。
@@ -298,7 +305,7 @@ func (c *Client) RefreshToken(cred *Credential) error {
 	req, errReq := http.NewRequestWithContext(c.opts.Context, http.MethodPost,
 		endpoints.ChatBase+tokenRefreshPath, nil)
 	if errReq != nil {
-		return fmt.Errorf("build refresh request: %w", errReq)
+		return fmt.Errorf("build refresh request")
 	}
 	applyCommonHeaders(req, c, cred)
 	req.Header.Set("X-Refresh-Token", refreshToken)
@@ -306,13 +313,13 @@ func (c *Client) RefreshToken(cred *Credential) error {
 
 	resp, errDo := c.refreshClient().Do(req)
 	if errDo != nil {
-		return fmt.Errorf("refresh request: %w", errDo)
+		return core.SummarizeTransportError(errDo)
 	}
 	defer closeBody(resp.Body)
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, apiBodyLimit))
 	if errRead != nil {
-		return fmt.Errorf("read refresh response: %w", errRead)
+		return core.SummarizeTransportError(errRead)
 	}
 	if resp.StatusCode >= 400 {
 		return enrichClassifyError(resp.StatusCode, string(body), resp.Header)
@@ -343,7 +350,7 @@ func (c *Client) RefreshToken(cred *Credential) error {
 	cred.ApplyTokenRefresh(token.AccessToken, token.RefreshToken, token.Domain, expiresAt)
 	if cred.FilePath != "" {
 		if errSave := SaveCredentialFile(cred.FilePath, cred); errSave != nil {
-			return fmt.Errorf("save refreshed credential: %w", errSave)
+			return fmt.Errorf("保存刷新后的凭证失败")
 		}
 	}
 	return nil

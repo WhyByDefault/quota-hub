@@ -141,7 +141,7 @@ func (a *App) handlePluginRegister(request []byte) ([]byte, error) {
 		return nil, fmt.Errorf("plugin.register: %w", errApply)
 	}
 	if _, errState := a.loadState(cfg); errState != nil {
-		logger.Error("加载状态失败：%v", errState)
+		logger.Error("加载状态失败：%T", errState)
 	}
 	a.noteHostSchema(hostSchemaFrom(request))
 	a.applyModelCatalog(cfg)
@@ -149,7 +149,7 @@ func (a *App) handlePluginRegister(request []byte) ([]byte, error) {
 		a.registered = true
 		a.StartBackgroundWork()
 	}
-	logger.Info("已注册：区域=%v 状态目录=%s", cfg.EnabledRealms, cfg.StateDir)
+	logger.Info("已注册：区域=%v", cfg.EnabledRealms)
 	return core.OKEnvelope(a.Registration())
 }
 
@@ -168,11 +168,11 @@ func (a *App) handlePluginReconfigure(request []byte) ([]byte, error) {
 	}
 	if previous.StateDir != cfg.StateDir {
 		if _, errState := a.loadState(cfg); errState != nil {
-			logger.Error("重新加载状态失败：%v", errState)
+			logger.Error("重新加载状态失败：%T", errState)
 		}
 	}
 	a.applyModelCatalog(cfg)
-	logger.Info("已重新配置：区域=%v 状态目录=%s", cfg.EnabledRealms, cfg.StateDir)
+	logger.Info("已重新配置：区域=%v", cfg.EnabledRealms)
 	return core.OKEnvelope(a.Registration())
 }
 

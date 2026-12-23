@@ -79,12 +79,12 @@ func TestForwardStreamConvertsBusinessErrorFrame(t *testing.T) {
 	if len(emitted) != 1 {
 		t.Fatalf("只应下发一帧转换后的错误，实际 %d 帧: %v", len(emitted), emitted)
 	}
-	for _, want := range []string{`"upstream_error"`, "benefit not found", "req-fixture-0001"} {
+	for _, want := range []string{`"upstream_error"`, benefitHint} {
 		if !strings.Contains(emitted[0], want) {
 			t.Fatalf("错误帧缺少 %q: %s", want, emitted[0])
 		}
 	}
-	if strings.Contains(emitted[0], "error_code") {
+	if strings.Contains(emitted[0], "error_code") || strings.Contains(emitted[0], "fixture-0001") {
 		t.Fatalf("下发帧必须已是 OpenAI 形态: %s", emitted[0])
 	}
 }
@@ -119,7 +119,7 @@ func TestChatRejectsBusinessErrorIn200Body(t *testing.T) {
 	if !okFailure {
 		t.Fatalf("应返回 *core.Failure，实际 %T: %v", errChat, errChat)
 	}
-	if !strings.Contains(failure.Msg, "benefit not found") || !strings.Contains(failure.Msg, benefitHint) {
-		t.Fatalf("message 应保留上游原文并给出可操作提示: %s", failure.Msg)
+	if failure.Msg != benefitHint {
+		t.Fatalf("message 应给出固定操作提示: %s", failure.Msg)
 	}
 }
