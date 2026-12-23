@@ -409,11 +409,16 @@ func (s *Service) quotaBrief(ctx context.Context, account *accountContext) strin
 	if errQuery != nil || response == nil {
 		return ""
 	}
+	totals, sample := auth.ObserveQuota(response, s.deps.Now())
+	if !sample.ObservedAt.IsZero() && account.credential.FileIDValue() != "" {
+		s.deps.MutateState(func(current *state.State) {
+			current.RecordQuota(account.vendor.ID(), account.credential.FileIDValue(), sample)
+		})
+	}
 	summary := strings.TrimSpace(auth.Summary(response))
 	if summary != "" {
 		return summary
 	}
-	totals := auth.Totals(response)
 	switch {
 	case totals.Unlimited:
 		return "无限"

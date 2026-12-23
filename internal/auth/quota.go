@@ -3,8 +3,10 @@ package auth
 import (
 	"strconv"
 	"strings"
+	"time"
 
 	"freetier2api-plugin/cpasdk/pluginapi"
+	"freetier2api-plugin/internal/state"
 )
 
 // Summary 生成一行额度摘要。
@@ -69,8 +71,25 @@ type QuotaTotals struct {
 // 账号锁死在 0/0，即使拓展包里还有额度。只有所有族都没有容量时才回落到
 // 第一个出现的族——那时 0/0 是真实语义（额度已用尽 / 未开通）。
 func Totals(response *pluginapi.QuotaFetchResponse) QuotaTotals {
+	totals, _ := quotaTotals(response)
+	return totals
+}
+
+// ObserveQuota 仅采集实际返回了余额的查询结果。
+func ObserveQuota(response *pluginapi.QuotaFetchResponse, at time.Time) (QuotaTotals, state.QuotaSample) {
+	totals, hasRemaining := quotaTotals(response)
+	if !hasRemaining || totals.Remaining < 0 || (totals.HasTotal && totals.Total < 0) {
+		return totals, state.QuotaSample{}
+	}
+	return totals, state.QuotaSample{
+		ObservedAt: at.UTC(), Remaining: totals.Remaining, Total: totals.Total,
+		HasTotal: totals.HasTotal, Unlimited: totals.Unlimited,
+	}
+}
+
+func quotaTotals(response *pluginapi.QuotaFetchResponse) (QuotaTotals, bool) {
 	if response == nil {
-		return QuotaTotals{}
+		return QuotaTotals{}, false
 	}
 	families := make([]quotaFamily, 0, 2)
 	position := make(map[string]int, 2)
@@ -80,7 +99,7 @@ func Totals(response *pluginapi.QuotaFetchResponse) QuotaTotals {
 			continue
 		}
 		if entry.role == roleRemaining && (strings.EqualFold(metric.Unit, "unlimited") || metric.Value < 0) {
-			return QuotaTotals{Unlimited: true}
+			return QuotaTotals{Unlimited: true}, true
 		}
 		index, okFamily := position[entry.family]
 		if !okFamily {
@@ -99,7 +118,7 @@ func Totals(response *pluginapi.QuotaFetchResponse) QuotaTotals {
 		}
 	}
 	if len(families) == 0 {
-		return QuotaTotals{}
+		return QuotaTotals{}, false
 	}
 
 	// 取「第一个有容量的族」——顺序即语义，由供应商决定，这里不做大小比较。
@@ -123,7 +142,7 @@ func Totals(response *pluginapi.QuotaFetchResponse) QuotaTotals {
 	// 不是上游的口径：余额型供应商的 used 往往是 0 或另一套计量，反推出来的
 	// 总额会让「剩余 / 总额」两栏看起来像真的，用户据此算百分比毫无意义。
 	// 展示层拿 HasTotal 决定显示「余额 / —」。
-	return QuotaTotals{Remaining: chosen.remaining, Total: chosen.total, HasTotal: chosen.hasTotal}
+	return QuotaTotals{Remaining: chosen.remaining, Total: chosen.total, HasTotal: chosen.hasTotal}, chosen.hasRemaining
 }
 
 // quotaFamily 是同一族额度键（remaining / total / used）的汇总。

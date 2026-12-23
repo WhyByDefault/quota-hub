@@ -270,7 +270,7 @@ func pushCheckinHistory(current *state.State, key string, entry state.CheckinHis
 	history := make([]state.CheckinHistoryEntry, 0, len(current.CheckinHistory[key])+1)
 	history = append(history, entry)
 	for _, old := range current.CheckinHistory[key] {
-		if checkinEntryDay(old.RunAt) != today {
+		if CheckinEntryDay(old.RunAt) != today {
 			continue
 		}
 		history = append(history, old)
@@ -278,9 +278,9 @@ func pushCheckinHistory(current *state.State, key string, entry state.CheckinHis
 	current.CheckinHistory[key] = history
 }
 
-// checkinEntryDay 把历史记录的 RunAt 归一到签到时区的日期（YYYY-MM-DD）。
+// CheckinEntryDay 把历史记录的 RunAt 归一到签到时区的日期（YYYY-MM-DD）。
 // 解析失败返回空串——空串不等于任何 today，因此该记录会被丢弃。
-func checkinEntryDay(runAt string) string {
+func CheckinEntryDay(runAt string) string {
 	parsed, err := time.Parse(time.RFC3339, runAt)
 	if err != nil {
 		return ""
@@ -296,7 +296,7 @@ func (s *Service) pruneCheckinHistory() int {
 	stale := 0
 	for _, history := range s.deps.State().CheckinHistory {
 		for _, entry := range history {
-			if checkinEntryDay(entry.RunAt) != today {
+			if CheckinEntryDay(entry.RunAt) != today {
 				stale++
 			}
 		}
@@ -308,7 +308,7 @@ func (s *Service) pruneCheckinHistory() int {
 		for key, history := range current.CheckinHistory {
 			kept := history[:0]
 			for _, entry := range history {
-				if checkinEntryDay(entry.RunAt) == today {
+				if CheckinEntryDay(entry.RunAt) == today {
 					kept = append(kept, entry)
 				}
 			}

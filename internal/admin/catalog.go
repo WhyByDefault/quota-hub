@@ -880,20 +880,31 @@ func (c *Catalog) taggedModelID(vendorID, modelID string) string {
 // 与 IsDisabled 同理，这里不删除旧别名：清单可能因为探测失败而暂时拿不到，
 // 删掉会让用户配置永久丢失。忽略它即可，清单恢复后自动生效。
 func (c *Catalog) ResolveOutboundModel(vendorID, model string) string {
+	official, _ := c.ResolveExecutionModel(vendorID, model)
+	return official
+}
+
+// ResolveExecutionModel 同时返回出站模型及用于归因的已配置别名。
+func (c *Catalog) ResolveExecutionModel(vendorID, model string) (string, string) {
 	requested := strings.TrimSpace(model)
 	if requested == "" {
-		return model
+		return model, ""
 	}
 	prefix := strings.ToLower(strings.TrimSpace(vendorID)) + ":"
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	var matchedAlias string
 	for key, alias := range c.aliases {
-		if !strings.EqualFold(alias, requested) || !strings.HasPrefix(key, prefix) {
+		if !strings.EqualFold(alias, requested) {
+			continue
+		}
+		matchedAlias = strings.ToLower(requested)
+		if !strings.HasPrefix(key, prefix) {
 			continue
 		}
 		bare := strings.TrimPrefix(key, prefix)
 		if c.registeredLocked(vendorID, bare) {
-			return bare
+			return bare, matchedAlias
 		}
 		logger.Debug("模型：忽略已下线模型的别名（供应商=%s）", vendorID)
 	}
@@ -902,10 +913,10 @@ func (c *Catalog) ResolveOutboundModel(vendorID, model string) string {
 	// 旧标识请求必须仍能还原，否则带标识的名字会直通上游报 invalid model。
 	for _, bare := range c.untagModelID(vendorID, requested) {
 		if c.registeredLocked(vendorID, bare) {
-			return bare
+			return bare, matchedAlias
 		}
 	}
-	return model
+	return model, matchedAlias
 }
 
 // untagModelID 尝试把带渠道标识的模型 ID 还原成官方 ID，返回全部候选

@@ -76,7 +76,9 @@ type accountSummary struct {
 	// FileID 是账号身份（凭据文件名去 .json）：别名的键，也是页面向
 	// /accounts/alias 提交的唯一标识。头两个字段（host 的 auth_id /
 	// auth_index）会随宿主重扫变化，不能拿来当键。
-	FileID string `json:"file_id,omitempty"`
+	FileID      string `json:"file_id,omitempty"`
+	tokenExpiry int64
+	unavailable bool
 	// Label 是**展示名**，链：账号别名 → 上游 label → host label → 文件名 → ID。
 	// 别名是第一优先级，未设置时行为与引入别名之前完全一致。
 	Label string `json:"label"`
@@ -161,10 +163,12 @@ func (s *Service) cacheQuotaResult(q quotaResult) {
 }
 
 func (s *Service) listAccountSummaries(ctx context.Context, callbackID string) []accountSummary {
-	current := s.deps.State()
+	return s.listAccountSummariesFromState(ctx, callbackID, s.deps.State(), s.tasks.Today())
+}
+
+func (s *Service) listAccountSummariesFromState(ctx context.Context, callbackID string, current state.State, today string) []accountSummary {
 	// today 在循环外取一次：每账号调一次 Today() 会重复格式化时间，且同一批
 	// 账号可能跨零点算出不同的「今天」。
-	today := s.tasks.Today()
 	loaded, failures := s.pool.Load(ctx, callbackID, auth.Options{IncludeDisabled: true})
 	if len(failures) > 0 {
 		logger.Debug("跳过 %d 个不可用账号", len(failures))
@@ -181,6 +185,8 @@ func (s *Service) listAccountSummaries(ctx context.Context, callbackID string) [
 			AuthID:          core.FirstNonEmpty(entry.ID, entry.Name),
 			AuthIndex:       entry.AuthIndex,
 			FileID:          uid,
+			tokenExpiry:     credential.ExpiresAtValue(),
+			unavailable:     entry.Unavailable,
 			Alias:           alias,
 			Label:           core.FirstNonEmpty(alias, native),
 			NativeLabel:     native,
@@ -423,6 +429,7 @@ func (s *Service) purgeAccountState(raw []byte, fileName string) {
 	s.deps.MutateState(func(current *state.State) {
 		delete(current.Checkin, fileID)
 		delete(current.CheckinHistory, historyKey)
+		delete(current.QuotaHistory, historyKey)
 		delete(current.DailyBonusSent, historyKey)
 	})
 }
