@@ -168,12 +168,12 @@ func hasImageInput(body []byte) bool {
 	var payload struct {
 		Messages imageList[imageMessage]
 		Input    imageList[imageMessage]
-		Contents imageList[imageMessage]
+		Contents imageList[geminiImageContent]
 	}
 	if json.Unmarshal(body, &payload) != nil {
 		return false
 	}
-	return bool(payload.Messages || payload.Input || payload.Contents)
+	return bool(payload.Messages) || bool(payload.Input) || bool(payload.Contents)
 }
 
 // imageList 接受协议定义的对象或数组。纯文本内容可直接略过，
@@ -206,11 +206,10 @@ type imageMessage struct {
 	imagePart
 	Content imageList[imageBlock]
 	Output  imageList[imageBlock]
-	Parts   imageList[imagePart]
 }
 
 func (m imageMessage) isImage() bool {
-	return m.imagePart.isImage() || bool(m.Content) || bool(m.Output) || bool(m.Parts)
+	return m.imagePart.isImage() || bool(m.Content) || bool(m.Output)
 }
 
 type imageBlock struct {
@@ -225,11 +224,6 @@ func (b imageBlock) isImage() bool {
 
 type imagePart struct {
 	Type string
-	// Gemini parts 用 MIME 类型区分图片与其它媒体。
-	InlineData      imageMedia
-	FileData        imageMedia
-	InlineDataSnake imageMedia `json:"inline_data"`
-	FileDataSnake   imageMedia `json:"file_data"`
 }
 
 func (p imagePart) isImage() bool {
@@ -237,6 +231,27 @@ func (p imagePart) isImage() bool {
 	case "image_url", "image", "input_image":
 		return true
 	}
+	return false
+}
+
+type geminiImageContent struct {
+	Parts imageList[geminiImagePart]
+}
+
+func (c geminiImageContent) isImage() bool {
+	return bool(c.Parts)
+}
+
+// Gemini 的媒体字段是含 MIME 类型的对象。Responses 的 input_file.file_data
+// 是字符串，将两者分开解析，避免内联文件干扰同请求中的 input_image。
+type geminiImagePart struct {
+	InlineData      imageMedia
+	FileData        imageMedia
+	InlineDataSnake imageMedia `json:"inline_data"`
+	FileDataSnake   imageMedia `json:"file_data"`
+}
+
+func (p geminiImagePart) isImage() bool {
 	return p.InlineData.isImage() || p.FileData.isImage() || p.InlineDataSnake.isImage() || p.FileDataSnake.isImage()
 }
 

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 
 const testImageBody = `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.test/photo.png"}}]}]}`
 
+const testInlinePDF = `{"type":"input_file","filename":"example.pdf","file_data":"data:application/pdf;base64,JVBERg=="}`
+
 type routingTestVendor struct {
 	writeStubVendor
 	id string
@@ -25,6 +28,13 @@ func (v *routingTestVendor) ID() string   { return v.id }
 func (v *routingTestVendor) Name() string { return v.id }
 func (v *routingTestVendor) Parse([]byte, string) (*core.Credential, error) {
 	return &core.Credential{}, nil
+}
+
+func (v *routingTestVendor) Execute(context.Context, *core.Credential, *core.ExecuteRequest) (*pluginapi.ExecutorResponse, error) {
+	if v.id == "workbuddyglobal" {
+		return nil, &core.Failure{Kind: core.FailureKindSoftRate, Status: http.StatusTooManyRequests}
+	}
+	return &pluginapi.ExecutorResponse{Payload: []byte(v.id)}, nil
 }
 
 func routingTestApp(t *testing.T) (*App, []pluginapi.SchedulerAuthCandidate) {
@@ -104,6 +114,44 @@ func TestCostRoutingUsesCheapestRemainingTier(t *testing.T) {
 	}
 }
 
+func TestRoutingRetryAfterRateLimit(t *testing.T) {
+	a, candidates := routingTestApp(t)
+	before := routingRPC[pluginapi.RequestInterceptResponse](t, a, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{Body: []byte(testImageBody)})
+	req := pluginapi.SchedulerPickRequest{Model: "ds-v4.1-flash", Candidates: candidates, Options: pluginapi.SchedulerOptions{Headers: before.Headers}}
+	// 宿主负责剔除已尝试凭证。仅在执行器返回可重试的限流错误后更新候选并重新调度。
+	for attempt, want := range []string{"workbuddyglobal", "workbuddycn"} {
+		pick := routingRPC[pluginapi.SchedulerPickResponse](t, a, pluginabi.MethodSchedulerPick, req)
+		var available []string
+		for _, c := range req.Candidates {
+			if !slices.Contains(pick.ExcludeCandidates, c.ID) {
+				available = append(available, c.ID)
+			}
+		}
+		if pick.Handled || pick.Reject || !slices.Equal(available, []string{want}) {
+			t.Fatalf("第 %d 次调度候选 %v，决策 %#v", attempt+1, available, pick)
+		}
+		id := available[0]
+		rpc := pluginapi.ExecutorRequest{Model: req.Model, AuthID: id, StorageJSON: []byte(`{"type":"freetier","vendor":"` + id + `"}`), Payload: []byte(testImageBody)}
+		if attempt == 0 {
+			input, err := json.Marshal(rpc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = a.HandleMethod(pluginabi.MethodExecutorExecute, input)
+			var pe *core.PluginError
+			if !errors.As(err, &pe) || !pe.Retryable || pe.HTTPStatus != http.StatusTooManyRequests {
+				t.Fatalf("期望可重试的限流错误，实际为 %v", err)
+			}
+			req.Candidates = slices.DeleteFunc(req.Candidates, func(c pluginapi.SchedulerAuthCandidate) bool { return c.ID == id })
+			continue
+		}
+		result := routingRPC[pluginapi.ExecutorResponse](t, a, pluginabi.MethodExecutorExecute, rpc)
+		if string(result.Payload) != want {
+			t.Fatalf("重试执行渠道 %q，期望 %q", result.Payload, want)
+		}
+	}
+}
+
 func TestRoutingImageMarkerAndExclusions(t *testing.T) {
 	a, candidates := routingTestApp(t)
 	before := routingRPC[pluginapi.RequestInterceptResponse](t, a, pluginabi.MethodRequestInterceptBefore,
@@ -145,8 +193,56 @@ func TestRoutingImageMarkerAndExclusions(t *testing.T) {
 	}
 }
 
-func TestRoutingConfigurationAndExecutorGuard(t *testing.T) {
+func TestRoutingConfiguration(t *testing.T) {
 	a, candidates := routingTestApp(t)
+	for _, tc := range []struct {
+		name          string
+		config        string
+		scheduler     bool
+		interceptor   bool
+		textExcluded  []string
+		imageExcluded []string
+	}{
+		{"均启用", "", true, true, []string{"traecn", "workbuddycn"}, []string{"traecn", "workbuddycn"}},
+		{"仅成本优先", "image_aware_routing: false", true, false, []string{"traecn", "workbuddycn"}, []string{"traecn", "workbuddycn"}},
+		{"仅图片过滤", "cost_priority_routing: false", true, true, nil, []string{"traecn"}},
+		{"均关闭", "cost_priority_routing: false\nimage_aware_routing: false", false, false, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := a.decodeConfig([]byte(tc.config))
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.storeConfig(cfg)
+			caps := a.Registration().Capabilities
+			if caps.Scheduler != tc.scheduler || caps.SchedulerAcrossPriorities != tc.scheduler ||
+				caps.RequestInterceptor != tc.interceptor || caps.RequestInterceptorOmitBodyAfter != tc.interceptor {
+				t.Fatalf("注册能力与配置不符：%#v", caps)
+			}
+			before := routingRPC[pluginapi.RequestInterceptResponse](t, a, pluginabi.MethodRequestInterceptBefore,
+				pluginapi.RequestInterceptRequest{Body: []byte(testImageBody)})
+			if marked := before.Headers.Get(routingImageHeader) == "1"; marked != tc.interceptor {
+				t.Fatalf("图片标记与配置不符：%t", marked)
+			}
+			req := pluginapi.SchedulerPickRequest{Model: "ds-v4.1-flash", Candidates: candidates[:3]}
+			if got := routingRPC[pluginapi.SchedulerPickResponse](t, a, pluginabi.MethodSchedulerPick, req); got.Reject || !slices.Equal(got.ExcludeCandidates, tc.textExcluded) {
+				t.Fatalf("文本路由排除项应为 %v，实际为 %#v", tc.textExcluded, got)
+			}
+			// 即使请求残留图片标记，关闭图片路由后调度器也应忽略它。
+			req.Options.Headers = http.Header{routingImageHeader: {"1"}}
+			if got := routingRPC[pluginapi.SchedulerPickResponse](t, a, pluginabi.MethodSchedulerPick, req); got.Reject || !slices.Equal(got.ExcludeCandidates, tc.imageExcluded) {
+				t.Fatalf("图片路由排除项应为 %v，实际为 %#v", tc.imageExcluded, got)
+			}
+			req.Candidates = candidates[:1]
+			if got := routingRPC[pluginapi.SchedulerPickResponse](t, a, pluginabi.MethodSchedulerPick, req); got.Reject != tc.interceptor {
+				t.Fatalf("纯文本候选的图片拒绝行为与配置不符：%#v", got)
+			}
+		})
+	}
+}
+
+func TestRoutingExecutorGuard(t *testing.T) {
+	a, _ := routingTestApp(t)
 	rpc := executorRPCRequest{ExecutorRequest: pluginapi.ExecutorRequest{
 		Model: "ds-v4.1-flash", AuthID: "traecn-test.json", StorageJSON: []byte(`{"type":"freetier","vendor":"traecn"}`),
 		Payload: []byte(testImageBody), Headers: http.Header{routingImageHeader: {"1"}},
@@ -162,21 +258,42 @@ func TestRoutingConfigurationAndExecutorGuard(t *testing.T) {
 			t.Errorf("%s error = %v", method, err)
 		}
 	}
-	cfg, err := a.decodeConfig([]byte("cost_priority_routing: false\nimage_aware_routing: false"))
+	cfg, err := a.decodeConfig([]byte("image_aware_routing: false"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.storeConfig(cfg)
-	if caps := a.Registration().Capabilities; caps.Scheduler || caps.RequestInterceptor {
-		t.Fatalf("路由开关关闭后仍注册能力：%#v", caps)
-	}
-	if got := a.pickRoute(pluginapi.SchedulerPickRequest{Model: rpc.Model, Candidates: candidates,
-		Options: pluginapi.SchedulerOptions{Headers: rpc.Headers}}); got.Reject || len(got.ExcludeCandidates) != 0 {
-		t.Fatalf("路由关闭后仍过滤：%#v", got)
-	}
 	prepared, err := a.prepareExecution(input)
 	if err != nil || prepared.model != "deepseek-v4.1-flash" || prepared.rpc.Headers.Get(routingImageHeader) != "" {
 		t.Fatalf("执行准备结果为模型 %q，错误 %v", prepared.model, err)
+	}
+}
+
+func TestRoutingMixedImageAndInlineFile(t *testing.T) {
+	a, candidates := routingTestApp(t)
+	const image = `{"type":"input_image","image_url":"https://example.test/photo.png"}`
+	for _, body := range []string{
+		`{"input":[{"role":"user","content":[` + image + "," + testInlinePDF + `]}]}`,
+		`{"input":[{"role":"user","content":[` + testInlinePDF + "," + image + `]}]}`,
+		`{"contents":[{"parts":[{"inline_data":{"mime_type":"application/pdf","data":"JVBERg=="}},{"file_data":{"mime_type":"image/png","file_uri":"https://example.test/image.png"}}]}]}`,
+		`{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","data":"AA=="}},{"fileData":{"mimeType":"application/pdf","fileUri":"https://example.test/example.pdf"}}]}]}`,
+	} {
+		before := routingRPC[pluginapi.RequestInterceptResponse](t, a, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{Body: []byte(body)})
+		if before.Headers.Get(routingImageHeader) != "1" {
+			t.Fatalf("混传请求缺少图片标记：%s", body)
+		}
+		// 使用宿主重试时仍有可用凭证的候选集，验证 Trae 与付费图片渠道会被区别对待。
+		req := pluginapi.SchedulerPickRequest{Model: "ds-v4.1-flash", Candidates: candidates[:2],
+			Options: pluginapi.SchedulerOptions{Headers: before.Headers}}
+		if got := routingRPC[pluginapi.SchedulerPickResponse](t, a, pluginabi.MethodSchedulerPick, req); got.Reject ||
+			!slices.Equal(got.ExcludeCandidates, []string{"traecn"}) {
+			t.Fatalf("图片与内联文件混传应保留 WorkBuddy 国内版：%#v", got)
+		}
+		req.Candidates = candidates[:1]
+		if got := routingRPC[pluginapi.SchedulerPickResponse](t, a, pluginabi.MethodSchedulerPick, req); !got.Reject ||
+			got.RejectCode != imageUnavailableCode || got.RejectHTTPStatus != http.StatusBadRequest {
+			t.Fatalf("图片与内联文件混传不能回退到纯文本渠道：%#v", got)
+		}
 	}
 }
 
@@ -196,6 +313,8 @@ func TestHasImageInput(t *testing.T) {
 	for _, input := range []string{
 		`{"messages":[{"content":"image_url"}],"tools":[{"type":"image"}]}`,
 		`{"input":"input_image","contents":[{"parts":[{"inlineData":{"mimeType":"audio/wav"}}]}]}`,
+		`{"input":[{"role":"user","content":[` + testInlinePDF + `]}]}`,
+		`{"contents":[{"parts":[{"file_data":{"mime_type":"application/pdf"}}]}]}`,
 		`{"messages":`,
 	} {
 		if hasImageInput([]byte(input)) {
