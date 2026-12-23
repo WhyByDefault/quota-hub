@@ -19,8 +19,8 @@ import (
 const (
 	pluginID          = "freetier"
 	pluginDisplayName = "FreeTier 2API"
-	pluginAuthor      = "cxy2730"
-	pluginRepository  = "https://github.com/cxy2730/CLIProxyAPI-freetier2api-plugin"
+	pluginAuthor      = "WhyByDefault"
+	pluginRepository  = "https://github.com/WhyByDefault/quota-hub"
 
 	providerKey           = core.ProviderKey
 	managementRoutePrefix = "/plugins/" + pluginID
