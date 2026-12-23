@@ -325,7 +325,7 @@ func (c *Client) ChatStream(req ChatRequest) (io.ReadCloser, error) {
 	httpReq, errReq := http.NewRequestWithContext(c.opts.Context, http.MethodPost,
 		endpoints.ChatBase+chatCompletionsPath, strings.NewReader(string(prepared)))
 	if errReq != nil {
-		return nil, fmt.Errorf("build chat request: %w", errReq)
+		return nil, fmt.Errorf("build chat request")
 	}
 	c.applyChatHeaders(httpReq, req.Credential, req.Meta, req.ClientIP)
 
@@ -346,9 +346,12 @@ func (c *Client) ChatStream(req ChatRequest) (io.ReadCloser, error) {
 //
 // 与分类错误的区别：Status 为 0，宿主按 502 处理并换号重试，
 // 但不会因它把凭证标记为坏（半截响应不该让账号背锅）。
-func transientError(err error) *core.Failure {
+func transientError(err error) error {
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
 	}
 	return &core.Failure{Kind: core.FailureKindServer, Status: 0, Msg: "WorkBuddy 上游连接失败"}
 }
@@ -1142,7 +1145,7 @@ func Stream(body io.Reader, opts StreamOptions) (StreamStats, error) {
 	}
 	if errScan := scanner.Err(); errScan != nil {
 		// 扫描错误（含上游断流）：已转发的帧仍然有效，把错误交给调用方判断。
-		return stats, fmt.Errorf("read upstream stream: %w", errScan)
+		return stats, core.SummarizeTransportError(errScan)
 	}
 	if !sawAny {
 		return stats, errEmptyStream
@@ -1361,7 +1364,7 @@ func Aggregate(body io.Reader) ([]byte, error) {
 		}
 	}
 	if errScan := scanner.Err(); errScan != nil {
-		return nil, fmt.Errorf("read upstream stream: %w", errScan)
+		return nil, core.SummarizeTransportError(errScan)
 	}
 	if validEvents == 0 {
 		return nil, errEmptyStream

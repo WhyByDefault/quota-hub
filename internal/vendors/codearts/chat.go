@@ -105,7 +105,7 @@ func doCodeArtsRequest(ctx context.Context, baseURL string, req ChatRequest) (*h
 
 	httpReq, errReq := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(req.Body))
 	if errReq != nil {
-		return nil, fmt.Errorf("create codearts http request: %w", errReq)
+		return nil, fmt.Errorf("create codearts http request")
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")

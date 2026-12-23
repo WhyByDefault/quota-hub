@@ -672,7 +672,12 @@ var checkinNow = func() time.Time { return time.Now().In(campaignZone) }
 // 的活动，把它当成「今日已领取」就会显示假性成功，而当日窗口随后开启时
 // 已经错过——官方不补领，积分就此永久丢失。
 func campaignsCheckin(ctx context.Context, region Region, bearer string, identity MachineIdentity, result *CheckinResult) *CheckinResult {
-	status, body := doCheckinRequest(ctx, region, http.MethodGet, "/sash/api/v1/me/campaigns", bearer, identity, nil)
+	status, body, errRequest := doCheckinRequest(ctx, region, http.MethodGet, "/sash/api/v1/me/campaigns", bearer, identity, nil)
+	if errRequest != nil {
+		result.Message = "查询活动失败：" + errRequest.Error()
+		result.NotRecorded = true
+		return result
+	}
 	if status != http.StatusOK {
 		result.Message = fmt.Sprintf("查询活动失败（HTTP %d）", status)
 		result.NotRecorded = true
@@ -847,7 +852,13 @@ func claimCampaign(ctx context.Context, region Region, bearer string, identity M
 	hadQuotaBefore := errBefore == nil
 
 	claimPath := fmt.Sprintf("/sash/api/v1/me/campaigns/%s/claim", target.CampaignID)
-	status, body := doCheckinRequest(ctx, region, http.MethodPost, claimPath, bearer, identity, nil)
+	status, body, errRequest := doCheckinRequest(ctx, region, http.MethodPost, claimPath, bearer, identity, nil)
+	if errRequest != nil {
+		result.Status = CheckinError
+		result.NotRecorded = true
+		result.Message = "领取失败：" + errRequest.Error()
+		return result
+	}
 	if status != http.StatusOK {
 		result.Status = CheckinError
 		result.NotRecorded = true
@@ -955,8 +966,8 @@ func confirmClaim(ctx context.Context, region Region, bearer string, identity Ma
 // 对已领取的返回 CLAIMED + grantedAt。
 func readCampaignReward(ctx context.Context, region Region, bearer string, identity MachineIdentity, campaignID string) (bool, int) {
 	path := fmt.Sprintf("/sash/api/v1/me/campaigns/%s/reward", campaignID)
-	status, body := doCheckinRequest(ctx, region, http.MethodGet, path, bearer, identity, nil)
-	if status != http.StatusOK {
+	status, body, errRequest := doCheckinRequest(ctx, region, http.MethodGet, path, bearer, identity, nil)
+	if errRequest != nil || status != http.StatusOK {
 		return false, 0
 	}
 	var reward rewardResponse
@@ -1058,8 +1069,8 @@ func achievementMessage(campaign *campaignInfo) string {
 // 那不是「连续 0 天」，而是这条统计线已经停用——此时不展示，避免用户
 // 以为自己从没领过。
 func readDailyCheckinStats(ctx context.Context, region Region, bearer string, identity MachineIdentity, result *CheckinResult) {
-	status, body := doCheckinRequest(ctx, region, http.MethodGet, "/sash/api/v1/me/daily-check-in/status", bearer, identity, nil)
-	if status != http.StatusOK {
+	status, body, errRequest := doCheckinRequest(ctx, region, http.MethodGet, "/sash/api/v1/me/daily-check-in/status", bearer, identity, nil)
+	if errRequest != nil || status != http.StatusOK {
 		return
 	}
 	var parsed dailyCheckinStatus
@@ -1138,21 +1149,21 @@ func checkinBase(region Region) string {
 	return GetEndpoints(region).SashBase
 }
 
-// doCheckinRequest 发送签到请求，返回状态码和解析后的 JSON。
-func doCheckinRequest(ctx context.Context, region Region, method, path, bearer string, identity MachineIdentity, reqBody any) (int, any) {
+// doCheckinRequest 发送签到请求，返回状态码、解析后的 JSON 和脱敏错误。
+func doCheckinRequest(ctx context.Context, region Region, method, path, bearer string, identity MachineIdentity, reqBody any) (int, any, error) {
 	base := checkinBase(region)
 	url := base + path
 	var body io.Reader
 	if reqBody != nil {
 		encoded, errMarshal := json.Marshal(reqBody)
 		if errMarshal != nil {
-			return 0, nil
+			return 0, nil, fmt.Errorf("编码 Qoder 签到请求失败")
 		}
 		body = bytes.NewReader(encoded)
 	}
 	req, errRequest := http.NewRequestWithContext(ctx, method, url, body)
 	if errRequest != nil {
-		return 0, nil
+		return 0, nil, fmt.Errorf("构建 Qoder 签到请求失败")
 	}
 	for key, value := range checkinHeaders(bearer, identity) {
 		req.Header.Set(key, value)
@@ -1166,16 +1177,18 @@ func doCheckinRequest(ctx context.Context, region Region, method, path, bearer s
 	}
 	resp, errDo := hostbridge.Client(ctx, checkinHTTPTimeout).Do(req)
 	if errDo != nil {
-		return 0, nil
+		return 0, nil, core.SummarizeTransportError(errDo)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, errRead := readQoderResponseBody(resp.Body)
 	if errRead != nil {
-		return resp.StatusCode, nil
+		return resp.StatusCode, nil, fmt.Errorf("读取 Qoder 签到响应失败（HTTP %d）：%w", resp.StatusCode, WrapTransportError(errRead))
 	}
 	var parsed any
-	if len(data) > 0 {
-		_ = json.Unmarshal(data, &parsed)
+	if len(data) > 0 && resp.StatusCode == http.StatusOK {
+		if err := json.Unmarshal(data, &parsed); err != nil {
+			return resp.StatusCode, nil, fmt.Errorf("Qoder 签到响应格式无效")
+		}
 	}
-	return resp.StatusCode, parsed
+	return resp.StatusCode, parsed, nil
 }

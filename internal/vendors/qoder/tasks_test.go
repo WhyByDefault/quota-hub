@@ -3,6 +3,7 @@ package qoder
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,6 +15,32 @@ import (
 	"freetier2api-plugin/internal/core"
 	"freetier2api-plugin/internal/hostbridge"
 )
+
+func TestCheckinRequestPreservesSafeFailureReason(t *testing.T) {
+	const marker = "synthetic-private-checkin-url"
+	hostbridge.Configure(func(_, _ string, _ any) (json.RawMessage, error) {
+		return nil, errors.New("host_call_failed: https://example.invalid/?secret=" + marker + ": Too Many Requests")
+	})
+	t.Cleanup(func() { hostbridge.Configure(nil) })
+	ctx := context.Background()
+	_, _, err := doCheckinRequest(ctx, RegionCN, http.MethodGet, "/sash/api/v1/me/campaigns", "", MachineIdentity{}, nil)
+	var failure *core.Failure
+	if !errors.As(err, &failure) || failure.HTTPStatus() != http.StatusTooManyRequests || strings.Contains(err.Error(), marker) {
+		t.Fatal("签到传输错误应保留分类并移除 URL")
+	}
+	result := campaignsCheckin(ctx, RegionCN, "", MachineIdentity{}, &CheckinResult{})
+	if !result.NotRecorded || !strings.Contains(result.Message, "上游请求失败") ||
+		strings.Contains(result.Message, marker) || strings.Contains(result.Message, "HTTP 0") {
+		t.Fatal("签到结果应保留可诊断的安全摘要")
+	}
+	hostbridge.Configure(func(_, _ string, _ any) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{"status_code": 200, "body": []byte("!" + marker)})
+	})
+	status, _, err := doCheckinRequest(ctx, RegionCN, http.MethodGet, "/sash/api/v1/me/campaigns", "", MachineIdentity{}, nil)
+	if status != http.StatusOK || err == nil || strings.Contains(err.Error(), marker) {
+		t.Fatal("解析失败应保留实际 HTTP 状态和固定摘要")
+	}
+}
 
 func TestQuotaAndCampaignsRedactHTTPBody(t *testing.T) {
 	const marker = "synthetic-private-qoder-body"

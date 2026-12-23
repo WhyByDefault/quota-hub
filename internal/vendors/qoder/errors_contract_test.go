@@ -1,6 +1,7 @@
 package qoder
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -10,6 +11,20 @@ import (
 
 	"freetier2api-plugin/internal/core"
 )
+
+func TestWrapTransportErrorKeepsCancelledRequestNonRetryable(t *testing.T) {
+	const marker = "synthetic-private-cancellation"
+	err := WrapTransportError(&url.Error{Op: "Get", URL: "https://example.invalid/?secret=" + marker, Err: context.Canceled})
+	if !errors.Is(err, context.Canceled) || isRetryableStreamError(err) {
+		t.Fatal("取消请求必须保留哨兵且禁止流重试")
+	}
+	classified := ClassifyCredentialError(err)
+	pluginErr, ok := core.ToPluginError(classified).(*core.PluginError)
+	if !errors.Is(classified, context.Canceled) || !ok || pluginErr.Retryable || pluginErr.HTTPStatus != 499 ||
+		strings.Contains(pluginErr.Message, marker) {
+		t.Fatal("宿主取消信封不得重试或暴露 URL")
+	}
+}
 
 func TestWrapTransportErrorPreservesRetryClassification(t *testing.T) {
 	const marker = "synthetic-private-query"

@@ -45,6 +45,9 @@ func ClassifyCredentialError(err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
 	message := err.Error()
 	var upstream *UpstreamError
 	if errors.As(err, &upstream) {
@@ -322,6 +325,9 @@ func NewStreamBusinessError(detail string) *UpstreamError {
 func WrapTransportError(err error) error {
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
 	}
 	if IsTransientTransport(err) {
 		summarized := NewUpstreamError(http.StatusBadGateway, err.Error())

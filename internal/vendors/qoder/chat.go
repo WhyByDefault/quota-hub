@@ -833,7 +833,7 @@ func readQoderResponseBody(body io.Reader) ([]byte, error) {
 func (c *BearerClient) callGet(ctx context.Context, fullURL string) (map[string]interface{}, error) {
 	pathSig, err := PathSigFrom(fullURL)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("Qoder 查询地址无效")
 	}
 	headers, err := c.buildHeaders(pathSig, "", "application/json", nil)
 	if err != nil {
@@ -841,7 +841,7 @@ func (c *BearerClient) callGet(ctx context.Context, fullURL string) (map[string]
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", fullURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("Qoder 查询地址无效")
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
@@ -853,7 +853,7 @@ func (c *BearerClient) callGet(ctx context.Context, fullURL string) (map[string]
 	defer resp.Body.Close()
 	data, errRead := readQoderResponseBody(resp.Body)
 	if errRead != nil {
-		return nil, fmt.Errorf("read qoder response: %w", errRead)
+		return nil, WrapTransportError(errRead)
 	}
 	if resp.StatusCode != 200 {
 		return nil, NewUpstreamError(resp.StatusCode, string(data))
@@ -862,8 +862,10 @@ func (c *BearerClient) callGet(ctx context.Context, fullURL string) (map[string]
 	// 会让日志在每次目录刷新时膨胀几 KB，真正有用的错误行被埋掉。
 	logger.Debug("callGet 响应（%d 字节）", len(data))
 	var result map[string]interface{}
-	err = json.Unmarshal(data, &result)
-	return result, err
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, fmt.Errorf("Qoder 查询响应格式无效")
+	}
+	return result, nil
 }
 
 // openStreamLines sends a POST, reads SSE lines, calls onLine for each non-empty line.
@@ -876,7 +878,7 @@ func (c *BearerClient) callGet(ctx context.Context, fullURL string) (map[string]
 func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, jsonBody interface{}, extra map[string]string, onLine func(string) bool) error {
 	pathSig, err := PathSigFrom(fullURL)
 	if err != nil {
-		return err
+		return fmt.Errorf("Qoder 流式请求地址无效")
 	}
 	plain, err := json.Marshal(jsonBody)
 	if err != nil {
@@ -904,7 +906,7 @@ func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, json
 		}
 		req, err := http.NewRequestWithContext(ctx, "POST", fullURL, strings.NewReader(bodyStr))
 		if err != nil {
-			return err
+			return fmt.Errorf("Qoder 流式请求地址无效")
 		}
 		for k, v := range headers {
 			req.Header.Set(k, v)
@@ -926,7 +928,7 @@ func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, json
 			body, errRead := readQoderResponseBody(resp.Body)
 			resp.Body.Close()
 			if errRead != nil {
-				return fmt.Errorf("read qoder stream response: %w", errRead)
+				return WrapTransportError(errRead)
 			}
 			detail := string(body)
 			if signal, queued := ParseQueueSignal(detail); queued && queueWaits < maxQueueWaits && ctx.Err() == nil {
@@ -1454,7 +1456,7 @@ func FetchUserInfoWithToken(ctx context.Context, token string, region Region) (m
 	ep := GetEndpoints(region)
 	req, err := http.NewRequestWithContext(ctx, "GET", ep.UserinfoBase, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("Qoder 用户信息请求地址无效")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := hostbridge.Client(ctx, 15*time.Second).Do(req)

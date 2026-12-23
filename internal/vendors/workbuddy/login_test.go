@@ -3,6 +3,7 @@ package workbuddy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -31,6 +32,8 @@ func TestIsLoginPendingRecognizesUpstreamCode(t *testing.T) {
 			Code: loginPendingCode,
 		}, true},
 		{"not found means not yet authorized", &core.Failure{Kind: core.FailureKindNotFound, Status: 404, Msg: "not found"}, true},
+		{"plain pending wording", &core.Failure{Kind: core.FailureKindClient, Status: 200, Msg: "authorization pending"}, false},
+		{"waiting wording", &core.Failure{Kind: core.FailureKindClient, Status: 200, Msg: "waiting for user"}, false},
 		// 真失败不能被当成待授权，否则会一直轮询到超时。
 		{"invalid state is fatal", &core.Failure{Kind: core.FailureKindClient, Status: 400, Msg: "invalid state"}, false},
 		{"nil error", nil, false},
@@ -47,18 +50,23 @@ func TestIsLoginPendingRecognizesUpstreamCode(t *testing.T) {
 func TestLoginPollRedactsUpstreamResponse(t *testing.T) {
 	const marker = "synthetic-private-login"
 	for _, tc := range []struct {
+		status  int
 		code    int
 		message string
 		want    pluginapi.AuthLoginStatus
 	}{
-		{11217, marker, pluginapi.AuthLoginStatusPending},
-		{40100, "login ing " + marker, pluginapi.AuthLoginStatusPending},
-		{40100, marker, pluginapi.AuthLoginStatusError},
+		{200, 11217, marker, pluginapi.AuthLoginStatusPending},
+		{200, 40100, "login ing...", pluginapi.AuthLoginStatusPending},
+		{200, 40100, "login ing " + marker, pluginapi.AuthLoginStatusError},
+		{200, 40100, "authorization pending", pluginapi.AuthLoginStatusError},
+		{200, 40100, "waiting for user", pluginapi.AuthLoginStatusError},
+		{403, 40100, "login ing...", pluginapi.AuthLoginStatusError},
+		{403, 40100, "not authorized: " + marker, pluginapi.AuthLoginStatusError},
 	} {
-		t.Run(tc.message+fmt.Sprint(tc.code), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%d-%d-%s", tc.status, tc.code, tc.message), func(t *testing.T) {
 			body := fmt.Sprintf(`{"code":%d,"msg":%q}`, tc.code, tc.message)
 			hostbridge.Configure(func(_, _ string, _ any) (json.RawMessage, error) {
-				return json.Marshal(map[string]any{"status_code": 200, "body": []byte(body)})
+				return json.Marshal(map[string]any{"status_code": tc.status, "body": []byte(body)})
 			})
 			t.Cleanup(func() { hostbridge.Configure(nil) })
 			logins := auth.NewSessionRegistry()
@@ -69,6 +77,29 @@ func TestLoginPollRedactsUpstreamResponse(t *testing.T) {
 				t.Fatal("轮询状态应保留，消息仅返回摘要")
 			}
 		})
+	}
+}
+
+func TestRefreshAndReportSummarizeTransportFailure(t *testing.T) {
+	const marker = "synthetic-private-query"
+	hostbridge.Configure(func(_, _ string, _ any) (json.RawMessage, error) {
+		return nil, errors.New("host_call_failed: Get https://example.invalid/?secret=" + marker + ": Too Many Requests")
+	})
+	t.Cleanup(func() { hostbridge.Configure(nil) })
+	ctx := context.Background()
+	v := Instances(core.Env{})[0].(*adapter)
+	client := v.client(ctx)
+	cred := &Credential{RefreshToken: "synthetic-refresh"}
+	cred.SetRealm(RegionCN)
+	for _, err := range []error{
+		client.RefreshToken(cred),
+		client.ReportChatActivity(ctx, cred, "fixture", "fixture", "", ""),
+	} {
+		var failure *core.Failure
+		if !errors.As(err, &failure) || failure.HTTPStatus() != 429 ||
+			failure.Kind != core.FailureKindSoftRate || !failure.Retryable() || strings.Contains(err.Error(), marker) {
+			t.Fatal("刷新与上报应保留限流分类并移除 URL")
+		}
 	}
 }
 

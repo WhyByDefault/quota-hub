@@ -52,7 +52,7 @@ func FetchBenefitModels(ctx context.Context, cred *Credential) ([]Model, error) 
 	}
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, BenefitHost+EpBenefitConfig, nil)
 	if errReq != nil {
-		return nil, errReq
+		return nil, fmt.Errorf("构建 CodeArts 上游请求失败")
 	}
 	req.Header.Set("Agent-Type", "PromptCenter")
 	signHuaweiRequest(req, nil, cred)
@@ -74,7 +74,7 @@ func FetchBenefitModels(ctx context.Context, cred *Credential) ([]Model, error) 
 	}
 	var envelope gatewayEnvelope
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, fmt.Errorf("decode benefit gateway config: %w", err)
+		return nil, fmt.Errorf("decode benefit gateway config")
 	}
 	if envelope.ErrorCode != "" && envelope.ErrorCode != "0000" {
 		return nil, benefitEnvelopeFailure(envelope.ErrorCode, envelope.ErrorMsg)
@@ -88,7 +88,7 @@ func FetchBenefitModels(ctx context.Context, cred *Credential) ([]Model, error) 
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(envelope.Result, &config); err != nil {
-		return nil, fmt.Errorf("decode benefit model list: %w", err)
+		return nil, fmt.Errorf("decode benefit model list")
 	}
 
 	models := make([]Model, 0, len(config.Models))
@@ -183,7 +183,7 @@ type builtinCatalog struct {
 func parseBuiltinModels(body []byte) ([]Model, error) {
 	var catalog builtinCatalog
 	if err := json.Unmarshal(body, &catalog); err != nil {
-		return nil, fmt.Errorf("decode builtin model catalog: %w", err)
+		return nil, fmt.Errorf("decode builtin model catalog")
 	}
 	entries := catalog.BuiltinModels
 	if len(entries) == 0 {
@@ -256,7 +256,7 @@ func FetchModels(ctx context.Context, cred *Credential) ([]Model, error) {
 func fetchBuiltinCatalog(ctx context.Context, cred *Credential) ([]byte, error) {
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, SnapEngineApiHost+EpModelBuiltin, nil)
 	if errReq != nil {
-		return nil, errReq
+		return nil, fmt.Errorf("构建 CodeArts 上游请求失败")
 	}
 	req.Header.Set("Agent-Type", "PromptCenter")
 	signHuaweiRequest(req, nil, cred)

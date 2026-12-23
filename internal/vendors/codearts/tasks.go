@@ -283,7 +283,7 @@ func claimOps(ctx context.Context, cred *Credential, campaignID string) (*opsCla
 // syncConsolePackages 同步控制台套餐，等价于客户端打开会话时的自动开通。
 //
 // 响应 {status:bool, message:string}：status=false 表示上游拒绝（如账号已
-// 有套餐、或地区不支持），把 message 带上便于排查；失败不影响后续签到尝试。
+// 有套餐、或地区不支持），失败不影响后续签到尝试。
 func syncConsolePackages(ctx context.Context, cred *Credential, specCode string) error {
 	path := EpPackageSync + "?specCode=" + url.QueryEscape(specCode)
 	data, errSync := signedSnapJSON(ctx, http.MethodPost, SnapEngineApiHost+path, cred, []byte("{}"))
@@ -291,7 +291,7 @@ func syncConsolePackages(ctx context.Context, cred *Credential, specCode string)
 		return errSync
 	}
 	if status, okStatus := data["status"].(bool); okStatus && !status {
-		return fmt.Errorf("同步套餐失败: %v", data["message"])
+		return fmt.Errorf("CodeArts 上游拒绝同步套餐")
 	}
 	return nil
 }
@@ -305,7 +305,7 @@ func fetchAccountInfo(ctx context.Context, cred *Credential) (*accountInfo, erro
 	encoded, _ := json.Marshal(data)
 	var info accountInfo
 	if errDecode := json.Unmarshal(encoded, &info); errDecode != nil {
-		return nil, fmt.Errorf("decode account info: %w", errDecode)
+		return nil, fmt.Errorf("decode account info")
 	}
 	return &info, nil
 }
@@ -365,7 +365,7 @@ func signedSnapJSON(ctx context.Context, method, url string, cred *Credential, b
 	}
 	req, errReq := http.NewRequestWithContext(ctx, method, url, reader)
 	if errReq != nil {
-		return nil, errReq
+		return nil, fmt.Errorf("构建 CodeArts 上游请求失败")
 	}
 	signSnapRequest(req, body, cred)
 
@@ -400,7 +400,7 @@ func signedSnapJSON(ctx context.Context, method, url string, cred *Credential, b
 	}
 	var envelope map[string]any
 	if errDecode := json.Unmarshal(raw, &envelope); errDecode != nil {
-		return nil, fmt.Errorf("decode snap response: %w", errDecode)
+		return nil, fmt.Errorf("decode snap response")
 	}
 	if code, okCode := envelope["code"].(float64); okCode && code != 0 {
 		return nil, fmt.Errorf("CodeArts 上游拒绝签到或额度操作（业务码 %v）", code)
@@ -543,7 +543,7 @@ func (s *benefitCheckinState) claimAvailable(ctx context.Context, cred *Credenti
 func fetchBenefitGatewayStatus(ctx context.Context, cred *Credential) (*BenefitGatewayStatus, error) {
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, SnapEngineApiHost+EpBenefitGateway, nil)
 	if errReq != nil {
-		return nil, errReq
+		return nil, fmt.Errorf("构建 CodeArts 上游请求失败")
 	}
 	req.Header.Set("Agent-Type", "PromptCenter")
 	signHuaweiRequest(req, nil, cred)
@@ -567,7 +567,7 @@ func fetchBenefitGatewayStatus(ctx context.Context, cred *Credential) (*BenefitG
 	}
 	var status BenefitGatewayStatus
 	if errUnmarshal := json.Unmarshal(body, &status); errUnmarshal != nil {
-		return nil, fmt.Errorf("decode benefit gateway status: %w", errUnmarshal)
+		return nil, fmt.Errorf("decode benefit gateway status")
 	}
 	return &status, nil
 }
@@ -576,7 +576,7 @@ func fetchBenefitGatewayStatus(ctx context.Context, cred *Credential) (*BenefitG
 func claimBenefitToken(ctx context.Context, cred *Credential) (*BenefitClaim, error) {
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, BenefitHost+EpBenefitClaim, nil)
 	if errReq != nil {
-		return nil, errReq
+		return nil, fmt.Errorf("构建 CodeArts 上游请求失败")
 	}
 	req.Header.Set("Agent-Type", "PromptCenter")
 	signHuaweiRequest(req, nil, cred)
@@ -601,7 +601,7 @@ func claimBenefitToken(ctx context.Context, cred *Credential) (*BenefitClaim, er
 		Result    *BenefitClaim `json:"result"`
 	}
 	if errUnmarshal := json.Unmarshal(body, &envelope); errUnmarshal != nil {
-		return nil, fmt.Errorf("decode claim benefit response: %w", errUnmarshal)
+		return nil, fmt.Errorf("decode claim benefit response")
 	}
 	if envelope.ErrorCode != "" && envelope.ErrorCode != "0000" {
 		return nil, benefitEnvelopeFailure(envelope.ErrorCode, envelope.ErrorMsg)
@@ -830,7 +830,7 @@ type benefitBalance struct {
 func fetchBenefitBalance(ctx context.Context, cred *Credential) (*benefitBalance, error) {
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, BenefitHost+EpBenefitBalance, nil)
 	if errReq != nil {
-		return nil, errReq
+		return nil, fmt.Errorf("构建 CodeArts 上游请求失败")
 	}
 	req.Header.Set("Agent-Type", "PromptCenter")
 	signHuaweiRequest(req, nil, cred)
@@ -862,7 +862,7 @@ func fetchBenefitBalance(ctx context.Context, cred *Credential) (*benefitBalance
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, fmt.Errorf("decode benefit balance: %w", err)
+		return nil, fmt.Errorf("decode benefit balance")
 	}
 	// 0000 是成功码；4004 是「没有福利记录」，4000 是「通道已关闭」，三者都不是错误退出。
 	if envelope.ErrorCode == "4004" || strings.Contains(envelope.ErrorMsg, "benefit not found") ||

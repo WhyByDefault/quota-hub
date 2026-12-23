@@ -1,10 +1,38 @@
 package workbuddy
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
 	"strings"
 	"testing"
+
+	"freetier2api-plugin/internal/core"
 )
+
+type failingStreamReader struct{ err error }
+
+func (r failingStreamReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestStreamReadErrorsPreserveCancellation(t *testing.T) {
+	const marker = "synthetic-private-stream"
+	reader := failingStreamReader{err: &url.Error{Op: "read", URL: "https://example.invalid/?secret=" + marker, Err: context.Canceled}}
+	_, streamErr := Stream(reader, StreamOptions{})
+	_, aggregateErr := Aggregate(reader)
+	_, desktopErr := scanServerRequestID(reader)
+	for _, err := range []error{streamErr, aggregateErr, desktopErr, transientError(reader.err)} {
+		pluginErr, ok := core.ToPluginError(err).(*core.PluginError)
+		if !errors.Is(err, context.Canceled) || !ok || pluginErr.Retryable || strings.Contains(pluginErr.Message, marker) {
+			t.Fatal("读取已取消的流应保留取消语义并移除 URL")
+		}
+	}
+	_, err := Aggregate(failingStreamReader{err: fmt.Errorf("断流 %s", marker)})
+	if err == nil || strings.Contains(err.Error(), marker) {
+		t.Fatal("普通断流错误也应使用摘要")
+	}
+}
 
 // TestAggregateMergesToolCallDeltas 验证流式工具调用分片的合并。
 func TestAggregateMergesToolCallDeltas(t *testing.T) {

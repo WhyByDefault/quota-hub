@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +57,9 @@ func ToPluginError(err error) error {
 	}
 	if pluginErr, ok := err.(*PluginError); ok {
 		return pluginErr
+	}
+	if errors.Is(err, context.Canceled) {
+		return NewPluginError("request_canceled", "请求已取消", 499)
 	}
 	var upstreamErr UpstreamError
 	if errors.As(err, &upstreamErr) {
@@ -136,6 +140,12 @@ func classifyTransportError(err error) *Failure {
 
 // SummarizeTransportError 保留宿主桥可识别的 HTTP 分类，移除 URL 和上游原文。
 func SummarizeTransportError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
 	if failure := classifyTransportError(err); failure != nil {
 		failure.Msg = "上游请求失败"
 		return failure

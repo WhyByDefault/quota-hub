@@ -419,7 +419,7 @@ func requestTokenCredentials(ctx context.Context, form url.Values, dpopJWK map[s
 
 	req, errReq := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if errReq != nil {
-		return nil, errReq
+		return nil, fmt.Errorf("构建 CodeArts 上游请求失败")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("DPoP", proof)
@@ -474,7 +474,7 @@ func decodeTokenResponse(body []byte) (*ticketCredentials, error) {
 		} `json:"credentials"`
 	}
 	if err := json.Unmarshal(body, &res); err != nil {
-		return nil, fmt.Errorf("decode token response: %w", err)
+		return nil, fmt.Errorf("decode token response")
 	}
 	return &ticketCredentials{
 		UserName:        res.UserName,

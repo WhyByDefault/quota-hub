@@ -16,6 +16,18 @@ import (
 	"freetier2api-plugin/internal/hostbridge"
 )
 
+func TestSyncConsolePackagesRedactsUpstreamMessage(t *testing.T) {
+	const marker = "synthetic-private-package-error"
+	hostbridge.Configure(func(_, _ string, _ any) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{"status_code": 200, "body": []byte(`{"status":false,"message":"` + marker + `"}`)})
+	})
+	t.Cleanup(func() { hostbridge.Configure(nil) })
+	err := syncConsolePackages(context.Background(), &Credential{}, "fixture")
+	if err == nil || strings.Contains(err.Error(), marker) {
+		t.Fatal("同步套餐拒绝应使用固定摘要")
+	}
+}
+
 func TestBenefitAndSnapErrorsRedactUpstreamDetails(t *testing.T) {
 	const marker = "synthetic-private-codearts"
 	cred := &Credential{}
