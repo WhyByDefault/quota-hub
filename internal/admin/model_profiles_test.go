@@ -121,6 +121,59 @@ func TestModelProfilesKeepManualAliasesAndRecompute(t *testing.T) {
 	}
 }
 
+func TestModelProfilesExtendMatchingManualPool(t *testing.T) {
+	c, active, models := profileFixture(t)
+	const (
+		manual    = "workbuddyglobal:workbuddyglobal-deepseek-v4.1-flash"
+		candidate = "workbuddycn:DeepSeek-V4.1-Flash"
+		alias     = "ds-v4.1-flash"
+	)
+	current := c.store.Snapshot()
+	current.ModelAliases = map[string]string{manual: alias}
+	request := modelProfileRequest{Profile: "minimal"}
+	diff, aliases, disabled, owned := previewFixture(t, c, active, current, request)
+	if diff.After != 5 || diff.Merged != 1 || aliases[candidate] != alias || owned.Aliases[candidate] != alias ||
+		aliases[manual] != alias || owned.Aliases[manual] != "" || slices.Contains(disabled, manual) {
+		t.Fatalf("极简档未正确扩展手动池：%+v，别名 %v，停用 %v", diff, aliases, disabled)
+	}
+	c.LoadCachedState(append(models,
+		core.CachedModel{ID: alias, VendorID: "workbuddycn"},
+		core.CachedModel{ID: "deepseek-v4.1-flash", VendorID: "qodercn", Credits: "0.1X", SupportsImages: true, SupportsTool: true},
+	))
+	active["qodercn"] = true
+	diff, aliases, disabled, _ = previewFixture(t, c, active, current, request)
+	if aliases[candidate] != "" || slices.Contains(disabled, candidate) || aliases[manual] != alias ||
+		aliases["qodercn:deepseek-v4.1-flash"] != alias ||
+		!slices.Contains(diff.Hits, modelProfileHit{candidate, "alias_conflict"}) {
+		t.Fatalf("有冲突的渠道应留原 ID 并给出提示，其余渠道仍应入池：%+v，%v", diff, aliases)
+	}
+
+	current.ModelAliases[candidate] = "wb-cn-flash"
+	c.LoadCachedState(models)
+	diff, aliases, disabled, owned = previewFixture(t, c, active, current, request)
+	if aliases[candidate] != "wb-cn-flash" || owned.Aliases[candidate] != "" || slices.Contains(disabled, candidate) ||
+		!slices.Contains(diff.Hits, modelProfileHit{candidate, "manual_alias_preserved"}) {
+		t.Fatalf("已有其他手动别名的模型被改写：%v，%v", aliases, disabled)
+	}
+}
+
+func TestSetAliasCanonicalizesProfileOwnership(t *testing.T) {
+	c := newSplitCatalog(t)
+	c.store.Mutate(func(st *state.State) {
+		st.ModelAliases = map[string]string{"zcode:GLM-5.3": "glm", "zcode:other": "other"}
+		st.ModelProfile = &state.ModelProfileState{Aliases: maps.Clone(st.ModelAliases)}
+	})
+	c.SetAlias("zcodeglobal", "other", "manual")
+	want := map[string]string{"zcodeglobal:GLM-5.3": "glm"}
+	if got := c.store.Snapshot().ModelProfile.Aliases; !maps.Equal(got, want) {
+		t.Fatalf("只应移除手动编辑项的归属，其他归属应改为规范键：%v", got)
+	}
+	c.SetAlias("zcodeglobal", "GLM-5.3", "glm")
+	if got := c.store.Snapshot().ModelProfile.Aliases; len(got) != 0 {
+		t.Fatalf("手动确认同名别名时应移除策展归属：%v", got)
+	}
+}
+
 func TestModelProfilesSameVendorConflictAndUniqueness(t *testing.T) {
 	c, active, models := profileFixture(t)
 	c.LoadCachedState(append(models, core.CachedModel{ID: "ds-v4.1-flash", VendorID: "workbuddycn"}))
@@ -157,7 +210,8 @@ func TestModelProfilesConsoleWiring(t *testing.T) {
 	page := Page("/plugins/freetier")
 	for _, want := range []string{
 		`id="modelProfileForm"`, `value="minimal"`, `value="balanced"`, `value="free"`, `value="full"`,
-		`id="modelProfileApply" disabled`, `id="modelProfileResult" role="status"`, `item.textContent = line`,
+		`id="modelProfileApply" disabled`, `id="modelProfileRollback" disabled`,
+		`profileRollback.disabled = busy || !profileCanRollback;`, `profileCanRollback = data.can_rollback === true;`, `id="modelProfileResult" role="status"`, `item.textContent = line`,
 		`body.preview_id = data.diff.preview_id`, `if (data.restart_pending) syncModelConfig();`,
 	} {
 		if !strings.Contains(page, want) {

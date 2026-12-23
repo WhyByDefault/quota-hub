@@ -559,11 +559,13 @@
   var profileFlags = ["hide_official", "hide_dated", "hide_pseudo", "merge", "limit_credits"];
   var profileRuleNames = {
     official: "Official 版本", dated: "日期版本", pseudo: "自动路由", credits: "倍率上限",
-    minimal: "极简名单", minimal_pool: "极简池选型", pool: "自动池化", alias_conflict: "别名冲突，跳过池化"
+    minimal: "极简名单", minimal_pool: "极简池选型", pool: "自动池化", alias_conflict: "别名冲突，跳过池化",
+    manual_pool_mismatch: "与现有手动别名的池化条件不符", manual_alias_preserved: "保留已有的其他别名"
   };
   var profileConfirmation = null;
   var profileGeneration = 0;
   var profileBusy = false;
+  var profileCanRollback = false;
 
   function clearModelProfilePreview() {
     profileGeneration++;
@@ -578,7 +580,7 @@
     profileForm.setAttribute("aria-busy", String(busy));
     profilePreview.disabled = busy;
     profileApply.disabled = busy || !profileConfirmation;
-    profileRollback.disabled = busy;
+    profileRollback.disabled = busy || !profileCanRollback;
   }
 
   profileSelect.addEventListener("change", function () {
@@ -629,6 +631,7 @@
     setModelProfileBusy(true);
     api("POST", "/models/profiles/preview", body).then(function (data) {
       if (!data || generation !== profileGeneration) return;
+      profileCanRollback = data.can_rollback === true;
       renderModelProfilePreview(data.diff);
       if (data.diff.changes.length) {
         body.preview_id = data.diff.preview_id;
@@ -645,6 +648,7 @@
     setModelProfileBusy(true);
     api("POST", "/models/profiles/apply", body).then(function (data) {
       if (!data) return;
+      profileCanRollback = data.can_rollback === true;
       profileResult.textContent = t(data.changed ? "模型预设已应用" : "当前模型无需变更");
       if (data.restart_pending) syncModelConfig();
     }).catch(function (err) { profileResult.textContent = err.message; })
@@ -652,11 +656,12 @@
   });
 
   profileRollback.addEventListener("click", function () {
-    if (profileBusy || !window.confirm(t("恢复到上次应用前的模型别名和启停设置？"))) return;
+    if (profileBusy || !profileCanRollback || !window.confirm(t("恢复到上次应用前的模型别名和启停设置？"))) return;
     clearModelProfilePreview();
     setModelProfileBusy(true);
     api("POST", "/models/profiles/rollback", {}).then(function (data) {
       if (!data) return;
+      profileCanRollback = data.can_rollback === true;
       profileResult.textContent = t("模型预设已回滚");
       if (data.restart_pending) syncModelConfig();
     }).catch(function (err) { profileResult.textContent = err.message; })

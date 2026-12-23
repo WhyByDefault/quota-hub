@@ -948,6 +948,10 @@ func (c *Catalog) AliasConflicts(vendorID, bare, alias string) string {
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return c.aliasConflictsLocked(vendorID, bare, alias)
+}
+
+func (c *Catalog) aliasConflictsLocked(vendorID, bare, alias string) string {
 	currentAlias := strings.TrimSpace(c.aliases[aliasScopedKey(vendorID, bare)])
 	for _, model := range c.cached[vendorID].models {
 		id := strings.TrimSpace(model.ID)
@@ -969,7 +973,7 @@ func (c *Catalog) SetAlias(vendorID, bare, alias string) {
 	if c.store == nil {
 		return
 	}
-	scoped := aliasScopedKey(vendorID, bare)
+	scoped := c.canonicalAliasKey(aliasScopedKey(vendorID, bare))
 	alias = strings.TrimSpace(alias)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -983,9 +987,9 @@ func (c *Catalog) SetAlias(vendorID, bare, alias string) {
 		if alias == "" {
 			delete(next, scoped)
 		} else {
-			prefix := strings.ToLower(strings.TrimSpace(vendorID)) + ":"
+			prefix, _, _ := strings.Cut(scoped, ":")
 			for existing, existingAlias := range next {
-				if existing != scoped && strings.EqualFold(existingAlias, alias) && strings.HasPrefix(existing, prefix) {
+				if existing != scoped && strings.EqualFold(existingAlias, alias) && strings.HasPrefix(existing, prefix+":") {
 					delete(next, existing)
 				}
 			}
@@ -993,12 +997,14 @@ func (c *Catalog) SetAlias(vendorID, bare, alias string) {
 		}
 		s.ModelAliases = next
 		if s.ModelProfile != nil {
-			delete(s.ModelProfile.Aliases, scoped)
+			owned := make(map[string]string, len(s.ModelProfile.Aliases))
 			for key, value := range s.ModelProfile.Aliases {
-				if next[key] != value {
-					delete(s.ModelProfile.Aliases, key)
+				key = c.canonicalAliasKey(key)
+				if key != scoped && next[key] == value {
+					owned[key] = value
 				}
 			}
+			s.ModelProfile.Aliases = owned
 		}
 	})
 	c.reloadAliasesLocked(next)
