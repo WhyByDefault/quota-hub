@@ -132,7 +132,7 @@ curl http://localhost:8317/v1/messages \
 在控制台「模型」表格中点击 **「模型 ID」** 列的名称或 `✎` 图标即可设置对外模型别名。将不同供应商的模型设为同一别名（例如 `ds-v4.1-flash`），宿主会将这些模型合并到同一个池。
 
 - **成本优先**默认启用。同一池的可用渠道按「已知免费 → 倍率未知 → 已知正倍率从低到高」尝试。比如 `ds-v4.1-flash` 依次尝试 WorkBuddy 国际版（0.00×）、WorkBuddy 国内版（0.11×）、Trae 国内版（0.12×）。排序保留上游倍率精度，例如 0.004× 仍为正倍率。探测失败时回退到缓存清单的渠道沿用缓存倍率和图片能力。同档继续使用宿主的负载均衡策略，冷却和重试上限由宿主控制。
-- **图片过滤**默认启用。图片请求只使用明确支持图片的本插件渠道，包括 CPA 能解析为图片的 Responses 字符串化工具输出。Trae 国内版的该模型会被过滤。若本插件池里没有可用的图片渠道，返回 HTTP 400（Responses 的 `error.code` 和 Claude Messages 的 `error.type` 均为 `image_input_unsupported`）。添加到池里的其它宿主 provider 继续沿用各自的能力规则。
+- **图片过滤**默认启用。图片请求只使用明确支持图片的本插件渠道。Responses 工具输出按 CPA 的规则识别直接返回的图片块和字符串化图片数组，普通业务记录的嵌套 `content` 按文本处理。Trae 国内版的该模型会被过滤。若本插件池里没有可用的图片渠道，返回 HTTP 400（Responses 的 `error.code` 和 Claude Messages 的 `error.type` 均为 `image_input_unsupported`）。添加到池里的其它宿主 provider 继续沿用各自的能力规则。
 - 可在宿主 `config.yaml` 的 `plugins.configs.freetier` 分别关闭两条规则。插件的 debug 日志记录每次实际尝试的渠道和倍率。
 
 运行 `./tests/e2e/routing_http.sh` 可在隔离容器中用合成凭证和 CPA v8.1.27 验证这两种协议的 HTTP 400 响应。

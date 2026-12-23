@@ -449,3 +449,49 @@ func TestRoutingStringifiedToolOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestRoutingStructuredToolOutput(t *testing.T) {
+	a, candidates := routingTestApp(t)
+	const image = `{"type":"input_image","image_url":"data:image/png;base64,AA=="}`
+	const record = `{"type":42,"content":[{"type":"image_url"}]}`
+	for _, tc := range []struct {
+		name, output string
+		want         bool
+	}{
+		{"业务对象", `{"content":[` + image + `]}`, false},
+		{"业务数组", `[{"type":"record","content":[` + image + `]}]`, false},
+		{"数字类型", record, false},
+		{"数字记录在前", `[` + record + `,` + image + `]`, true},
+		{"数字记录在后", `[` + image + `,` + record + `]`, true},
+		{"混合标量", `[null,17,"text",` + image + `]`, true},
+		{"直接图片对象", image, true},
+		{"嵌套网址", `{"type":"image_url","image_url":{"url":"https://example.test/image.png","detail":"high"}}`, true},
+		{"错误网址结构", `{"type":"image_url","image_url":"https://example.test/image.png"}`, false},
+		{"空网址", `{"type":"input_image","image_url":" "}`, false},
+		{"非字符串细节", `{"type":"input_image","image_url":"https://example.test/image.png","detail":42}`, false},
+		{"非协议图片类型", `{"type":"image","content":[` + image + `]}`, false},
+		{"文本结构错误", `[{"type":"text","text":42},` + image + `]`, false},
+		{"嵌套文件与错误文本", `[{"type":"file","file":{"file_id":"file-test"}},{"type":"text","text":42},` + image + `]`, true},
+		{"不支持的媒体", `[{"type":"audio"},` + image + `]`, false},
+		{"文件及普通记录", `[{"type":"input_file","file_id":"file-test"},` + record + `,` + image + `]`, true},
+	} {
+		for _, kind := range []string{"function_call_output", "custom_tool_call_output"} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				body := []byte(`{"input":[{"type":"` + kind + `","call_id":"call_test","output":` + tc.output + `}]}`)
+				before := routingRPC[pluginapi.RequestInterceptResponse](t, a, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{Body: body})
+				if (before.Headers.Get(routingImageHeader) == "1") != tc.want {
+					t.Errorf("图片标记应为 %t", tc.want)
+				}
+				got := routingRPC[pluginapi.SchedulerPickResponse](t, a, pluginabi.MethodSchedulerPick,
+					pluginapi.SchedulerPickRequest{Model: "ds-v4.1-flash", Candidates: candidates[:1], Options: pluginapi.SchedulerOptions{Headers: before.Headers}})
+				if tc.want {
+					if !got.Handled || !got.Reject || got.RejectHTTPStatus != http.StatusBadRequest || got.RejectCode != "image_input_unsupported" {
+						t.Fatalf("仅 Trae 时应拒绝图片：%#v", got)
+					}
+				} else if got.Handled || got.Reject || len(got.ExcludeCandidates) > 0 {
+					t.Fatalf("纯文本工具输出应放行：%#v", got)
+				}
+			})
+		}
+	}
+}

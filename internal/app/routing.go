@@ -233,11 +233,73 @@ func (item responsesImageItem) isImage() bool {
 		return false
 	}
 	if item.Output[0] != '"' {
-		var blocks imageList[imageBlock]
-		return json.Unmarshal(item.Output, &blocks) == nil && bool(blocks)
+		return structuredToolHasImage(item.Output)
 	}
 	var output string
 	return json.Unmarshal(item.Output, &output) == nil && stringifiedToolHasImage(output)
+}
+
+// CPA 只检查结构化工具结果的直接成员。业务记录可能有数字 type 或任意
+// content，逐项解码，避免一条普通记录使同批的有效图片失效。
+func structuredToolHasImage(output json.RawMessage) bool {
+	var parts []json.RawMessage
+	switch output[0] {
+	case '{':
+		parts = []json.RawMessage{output}
+	case '[':
+		if json.Unmarshal(output, &parts) != nil {
+			return false
+		}
+	default:
+		return false
+	}
+	var hasImage, hasFile, invalidText bool
+	for _, raw := range parts {
+		var part map[string]json.RawMessage
+		var kind string
+		if json.Unmarshal(raw, &part) != nil || json.Unmarshal(part["type"], &kind) != nil {
+			continue
+		}
+		switch kind {
+		case "text", "input_text", "output_text":
+			text := part["text"]
+			invalidText = invalidText || len(text) == 0 || text[0] != '"'
+		case "input_image", "image_url":
+			fields, key := part, "image_url"
+			if kind == "image_url" {
+				fields, key = nil, "url"
+				if json.Unmarshal(part["image_url"], &fields) != nil {
+					return false
+				}
+			}
+			var address string
+			if json.Unmarshal(fields[key], &address) != nil || strings.TrimSpace(address) == "" {
+				return false
+			}
+			if detail := fields["detail"]; len(detail) > 0 && detail[0] != '"' {
+				return false
+			}
+			hasImage = true
+		case "file", "input_file":
+			if file := part["file"]; kind == "file" && len(file) > 0 && file[0] == '{' {
+				part = nil
+				if json.Unmarshal(file, &part) != nil {
+					return false
+				}
+			}
+			var id, data string
+			_ = json.Unmarshal(part["file_id"], &id)
+			_ = json.Unmarshal(part["file_data"], &data)
+			if id == "" && data == "" {
+				return false
+			}
+			hasFile = true
+		case "input_audio", "audio", "input_video", "video":
+			return false
+		}
+	}
+	// 文件混传时 CPA 单独提取媒体，其余格式错误的文本块按普通文本回退。
+	return hasImage && (hasFile || !invalidText)
 }
 
 // CPA 只展开全部由合法文本、图片块组成且至少包含一张图片的字符串化数组。

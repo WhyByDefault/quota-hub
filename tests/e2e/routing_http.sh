@@ -41,10 +41,11 @@ curl -fs --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18317/h
 python3 - <<PY
 import json, http.client
 image = {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}
-output = json.dumps([{"type":"input_image","image_url":"data:image/png;base64,AA=="}])
+tool_image = {"type":"input_image","image_url":"data:image/png;base64,AA=="}
 for path, key, payload in [
     ("messages", "type", {"max_tokens":8,"messages":[{"role":"user","content":[image]}]}),
-    ("responses", "code", {"input":[{"type":"function_call_output","call_id":"call_test","output":output}]}),
+    ("responses", "code", {"input":[{"type":"function_call_output","call_id":"call_test","output":json.dumps([tool_image])}]}),
+    ("responses", "code", {"input":[{"type":"function_call_output","call_id":"call_test","output":[{"type":42},tool_image]}]}),
 ]:
     payload["model"] = "traecn-deepseek-v4.1-flash"
     client = http.client.HTTPConnection("127.0.0.1",18317, timeout=10)
