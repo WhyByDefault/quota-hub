@@ -1,7 +1,7 @@
 name: CI
 
 # main 分支提交与 PR 仅运行轻量测试门禁（ubuntu 单机环境，1~2 分钟）；
-# 打 v* tag（或手动 workflow_dispatch）时额外触发 5 平台多架构编译，并在 tag 时发布 Release。
+# 打 v* tag（或手动 workflow_dispatch）时额外触发 3 个目标平台的编译，并在 tag 时发布 Release。
 on:
   push:
     branches: [main]
@@ -20,7 +20,9 @@ concurrency:
 jobs:
   test:
     name: 测试（gofmt / vet / go test）
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    env:
+      CGO_ENABLED: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -35,7 +37,8 @@ jobs:
         run: |
           set -euo pipefail
           # cpasdk/ 是与宿主 ABI 对齐的 vendored 副本，保持与上游一致的排版，不参与格式检查。
-          unformatted=$(gofmt -l . | grep -v '^cpasdk/' || true)
+          gofmt_output=$(gofmt -l .)
+          unformatted=$(grep -v '^cpasdk/' <<< "$gofmt_output" || true)
           if [ -n "$unformatted" ]; then
             echo "以下文件未通过 gofmt："
             echo "$unformatted"
