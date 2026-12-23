@@ -108,17 +108,25 @@ func (c *Catalog) Configure(settings ModelSettings) {
 	snap.DisabledModels = append([]string(nil), settings.DisabledModels...)
 	snap.EnabledRealms = append([]string(nil), settings.EnabledRealms...)
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.settings = snap
-	c.mu.Unlock()
-	c.reloadDisabled()
+	var disabled []string
+	if c.store != nil {
+		disabled = c.store.Snapshot().DisabledModels
+	}
+	c.disabled = c.disabledSetLocked(disabled)
 }
 
 // ReloadFromState 用状态快照重算禁用集合与别名表。
 func (c *Catalog) ReloadFromState(snapshot state.State) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reloadModelSettingsLocked(snapshot)
+}
+
+func (c *Catalog) reloadModelSettingsLocked(snapshot state.State) {
 	c.reloadAliasesLocked(snapshot.ModelAliases)
-	c.mu.Unlock()
-	c.reloadDisabledWith(snapshot.DisabledModels)
+	c.disabled = c.disabledSetLocked(snapshot.DisabledModels)
 }
 
 // RefreshFromState 直接读取存储快照并重算。
@@ -126,19 +134,12 @@ func (c *Catalog) RefreshFromState() {
 	if c.store == nil {
 		return
 	}
-	c.ReloadFromState(c.store.Snapshot())
-}
-
-func (c *Catalog) reloadDisabled() {
-	if c.store == nil {
-		c.reloadDisabledWith(nil)
-		return
-	}
-	c.reloadDisabledWith(c.store.Snapshot().DisabledModels)
-}
-
-func (c *Catalog) reloadDisabledWith(stateDisabled []string) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reloadModelSettingsLocked(c.store.Snapshot())
+}
+
+func (c *Catalog) disabledSetLocked(stateDisabled []string) map[string]bool {
 	merged := make([]string, 0, len(c.settings.DisabledModels)+len(stateDisabled))
 	merged = append(merged, c.settings.DisabledModels...)
 	merged = append(merged, stateDisabled...)
@@ -150,8 +151,7 @@ func (c *Catalog) reloadDisabledWith(stateDisabled []string) {
 			}
 		}
 	}
-	c.disabled = set
-	c.mu.Unlock()
+	return set
 }
 
 // RealmEnabled 报告区域是否启用（空区域视为启用）。
@@ -288,6 +288,8 @@ func (c *Catalog) SetDisabled(targets []string, disabled bool) []string {
 	if c.store == nil {
 		return normalized
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	var next []string
 	c.store.Mutate(func(s *state.State) {
 		current := make(map[string]bool, len(s.DisabledModels))
@@ -310,9 +312,14 @@ func (c *Catalog) SetDisabled(targets []string, disabled bool) []string {
 		}
 		sort.Strings(next)
 		s.DisabledModels = next
+		if s.ModelProfile != nil {
+			s.ModelProfile.Disabled = slices.DeleteFunc(s.ModelProfile.Disabled, func(key string) bool {
+				return slices.Contains(normalized, key)
+			})
+		}
 		s.RestartPending = true
 	})
-	c.reloadDisabledWith(next)
+	c.disabled = c.disabledSetLocked(next)
 	return next
 }
 
@@ -668,6 +675,10 @@ func (c *Catalog) LoadCachedState(cached []core.CachedModel) {
 func (c *Catalog) CachedState() []core.CachedModel {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return c.cachedStateLocked()
+}
+
+func (c *Catalog) cachedStateLocked() []core.CachedModel {
 	out := make([]core.CachedModel, 0, 64)
 	for vendorID, entry := range c.cached {
 		for _, model := range entry.models {
@@ -960,6 +971,8 @@ func (c *Catalog) SetAlias(vendorID, bare, alias string) {
 	}
 	scoped := aliasScopedKey(vendorID, bare)
 	alias = strings.TrimSpace(alias)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	var next map[string]string
 	c.store.Mutate(func(s *state.State) {
 		next = make(map[string]string, len(s.ModelAliases)+1)
@@ -979,10 +992,16 @@ func (c *Catalog) SetAlias(vendorID, bare, alias string) {
 			next[scoped] = alias
 		}
 		s.ModelAliases = next
+		if s.ModelProfile != nil {
+			delete(s.ModelProfile.Aliases, scoped)
+			for key, value := range s.ModelProfile.Aliases {
+				if next[key] != value {
+					delete(s.ModelProfile.Aliases, key)
+				}
+			}
+		}
 	})
-	c.mu.Lock()
 	c.reloadAliasesLocked(next)
-	c.mu.Unlock()
 }
 
 // VendorForAliasScope 解析 <vendor>:<model> 形式，供管理接口校验。

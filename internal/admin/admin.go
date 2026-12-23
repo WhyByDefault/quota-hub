@@ -136,6 +136,9 @@ func (s *Service) managementRoutes(prefix string) []pluginapi.ManagementRoute {
 		{Method: "POST", Path: prefix + "/models/toggle", Description: "批量禁用/启用模型。"},
 		{Method: "POST", Path: prefix + "/models/alias", Description: "给模型设置/清除对外别名（跨供应商同名可合并路由）。"},
 		{Method: "POST", Path: prefix + "/models/refresh", Description: "从上游拉取模型清单并缓存。"},
+		{Method: "POST", Path: prefix + "/models/profiles/preview", Description: "预览模型预设变更。"},
+		{Method: "POST", Path: prefix + "/models/profiles/apply", Description: "应用已确认的模型预设。"},
+		{Method: "POST", Path: prefix + "/models/profiles/rollback", Description: "回滚上次模型预设。"},
 		{Method: "POST", Path: prefix + "/settings", Description: "更新插件运行期设置（每日自动签到、签到后自动任务）。"},
 		{Method: "GET", Path: prefix + "/school/status", Description: "开学季活动状态。"},
 		{Method: "POST", Path: prefix + "/tasks/autoall", Description: "对全部或选中账号执行一键任务（签到 → 成长任务 → 活动领取）。"},
@@ -215,6 +218,15 @@ func (s *Service) Handle(request []byte) ([]byte, error) {
 			return core.OKEnvelope(ErrorResponse(errRefresh))
 		}
 		return core.OKEnvelope(JSONResponse(http.StatusOK, map[string]any{"ok": true, "models": count}))
+
+	case method == http.MethodPost && matchesManagementPath(rpc.Path, id.ID, "/models/profiles/preview"):
+		return core.OKEnvelope(s.handleModelProfile(rpc, "preview"))
+
+	case method == http.MethodPost && matchesManagementPath(rpc.Path, id.ID, "/models/profiles/apply"):
+		return core.OKEnvelope(s.handleModelProfile(rpc, "apply"))
+
+	case method == http.MethodPost && matchesManagementPath(rpc.Path, id.ID, "/models/profiles/rollback"):
+		return core.OKEnvelope(s.handleModelProfile(rpc, "rollback"))
 
 	case method == http.MethodPost && matchesManagementPath(rpc.Path, id.ID, "/settings"):
 		return core.OKEnvelope(s.handleSettingsRequest(rpc))
