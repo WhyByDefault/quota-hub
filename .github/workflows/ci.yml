@@ -69,6 +69,9 @@ jobs:
       - name: 成员宿主离线回归
         run: ./tests/e2e/members_http.sh
 
+      - name: 路由宿主离线回归
+        run: ./tests/e2e/routing_http.sh
+
       - uses: actions/setup-node@v4
         with:
           node-version: '22.24.0'

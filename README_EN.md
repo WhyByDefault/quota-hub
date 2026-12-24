@@ -146,6 +146,8 @@ curl http://localhost:8317/v1/messages \
 
 In the Models table of the console, click the name in the **Model ID** column or the `✎` icon to set an external model alias. Assigning the same alias to models from different providers (for example setting the flagship models of several providers to `coding-max`) makes the host merge them automatically and perform load balancing and failover across providers.
 
+When a Trae SSE response carries business code `4011` inside HTTP 200, CPA receives a rate-limit error and cools down the affected credential. CPA can select a healthy channel in the pool before the first chunk. Once a chunk has reached the client, the stream ends with the rate-limit error, and the cooldown applies to subsequent routing. See the [Issue #28 investigation](docs/issue-28-trae-4011.md).
+
 ### 4. Account Aliases
 
 The Account column in the account overview shows the nickname/email returned by upstream by default; some platforms only provide an immutable default nickname, making multiple accounts hard to distinguish. Click the name in that column or the `✎` icon to set a custom alias; the editor prefills the current name, and the display order becomes **alias → upstream nickname/email → file name → account ID**. Saving an empty value or entering the original name counts as no alias (the record is cleared and the upstream name is used); behavior is unchanged when no alias is set.

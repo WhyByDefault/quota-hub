@@ -347,6 +347,10 @@ func Chat(ctx context.Context, baseURL string, req ChatRequest) ([]byte, error) 
 
 	for scanner.Scan() {
 		line := scanner.Text()
+		if line == "" {
+			currentEvent = ""
+			continue
+		}
 		if strings.HasPrefix(line, "event:") {
 			currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 			continue
@@ -367,6 +371,9 @@ func Chat(ctx context.Context, baseURL string, req ChatRequest) ([]byte, error) 
 		if err := json.Unmarshal([]byte(data), &payload); err != nil {
 			continue
 		}
+		if failure := classifySSEError(currentEvent, data, payload); failure != nil {
+			return nil, failure
+		}
 
 		switch currentEvent {
 		case "output":
@@ -381,10 +388,6 @@ func Chat(ctx context.Context, baseURL string, req ChatRequest) ([]byte, error) 
 			}
 		case "token_usage":
 			usage = mapUsage(payload)
-		case "error":
-			code, _ := payload["code"].(float64)
-			msg, _ := payload["message"].(string)
-			return nil, fmt.Errorf("trae upstream error: code=%.0f msg=%s", code, msg)
 		case "done":
 			completed = true
 			if fr, ok := payload["finish_reason"].(string); ok && fr != "" {
@@ -484,6 +487,10 @@ func ChatStream(ctx context.Context, baseURL string, req ChatRequest, onChunk St
 
 	for scanner.Scan() {
 		line := scanner.Text()
+		if line == "" {
+			currentEvent = ""
+			continue
+		}
 		if strings.HasPrefix(line, "event:") {
 			currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 			continue
@@ -511,6 +518,9 @@ func ChatStream(ctx context.Context, baseURL string, req ChatRequest, onChunk St
 		var payload map[string]any
 		if err := json.Unmarshal([]byte(data), &payload); err != nil {
 			continue
+		}
+		if failure := classifySSEError(currentEvent, data, payload); failure != nil {
+			return failure
 		}
 
 		switch currentEvent {
@@ -560,10 +570,6 @@ func ChatStream(ctx context.Context, baseURL string, req ChatRequest, onChunk St
 			if errEmit := onChunk(rawChunk); errEmit != nil {
 				return errEmit
 			}
-		case "error":
-			code, _ := payload["code"].(float64)
-			msg, _ := payload["message"].(string)
-			return fmt.Errorf("trae stream error: code=%.0f msg=%s", code, msg)
 		case "done":
 			reason, _ := payload["finish_reason"].(string)
 			return emitFinish(reason)

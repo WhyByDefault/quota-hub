@@ -170,7 +170,7 @@ plugins:
 
 
 @contextmanager
-def running_host():
+def running_host(expected_models=(MODEL, CLINE_MODEL)):
     # 日志用于扫描凭证泄漏，避免在断言失败时输出原始宿主日志或响应。
     with Path("host.log").open("ab") as log:
         host = subprocess.Popen(
@@ -183,7 +183,7 @@ def running_host():
             assert host.poll() is None, f"CPA 启动失败，退出码 {host.returncode}"
             try:
                 status, _, body = http_request("GET", "/v1/models", NATIVE_KEY, timeout=1)
-                if status == 200 and {MODEL, CLINE_MODEL}.issubset(row["id"] for row in json.loads(body)["data"]):
+                if status == 200 and set(expected_models).issubset(row["id"] for row in json.loads(body)["data"]):
                     break
             except (OSError, http.client.HTTPException):
                 pass
