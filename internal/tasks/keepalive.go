@@ -14,10 +14,15 @@ import (
 	"context"
 	"sync"
 
+	"freetier2api-plugin/cpasdk/pluginapi"
 	"freetier2api-plugin/internal/auth"
 	"freetier2api-plugin/internal/core"
 	"freetier2api-plugin/internal/logger"
 )
+
+type accountHealthObserver interface {
+	ObserveAccountHealth(core.Vendor, *core.Credential, string) func(*pluginapi.QuotaFetchResponse, error)
+}
 
 // KeepaliveResult 是一个账号的续期结果（管理端点 JSON 契约的一部分）。
 type KeepaliveResult struct {
@@ -146,7 +151,11 @@ func (s *Service) keepaliveOne(ctx context.Context, callbackID string, account *
 		Realm:    account.credential.RegionValue(),
 	}
 	s.checkTokenExpiry(account)
+	observe := s.accountObservation(account)
 	refreshed, errRefresh := s.RefreshAccount(ctx, callbackID, account)
+	if observe != nil {
+		observe(nil, errRefresh)
+	}
 	if errRefresh != nil {
 		result.Message = errRefresh.Error()
 		logger.Error("保活 %s：失败（%T）", account.vendor.ID(), errRefresh)
@@ -160,4 +169,11 @@ func (s *Service) keepaliveOne(ctx context.Context, callbackID string, account *
 	}
 	logger.Info("保活 %s：已刷新=%t", account.vendor.ID(), refreshed)
 	return result
+}
+
+func (s *Service) accountObservation(account *accountContext) func(*pluginapi.QuotaFetchResponse, error) {
+	if observer, ok := s.deps.(accountHealthObserver); ok {
+		return observer.ObserveAccountHealth(account.vendor, account.credential, account.entry.ID)
+	}
+	return nil
 }

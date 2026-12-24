@@ -217,8 +217,10 @@ func (a *App) handleAuthRefresh(request []byte) ([]byte, error) {
 			"credential has no resolvable vendor", http.StatusUnauthorized)
 	}
 
+	observe := a.observeAccountHealth(vendor, credential, rpc.AuthID)
 	updated, refreshed, errRefresh := core.RefreshVendor(vendor, ctx, credential)
 	if errRefresh != nil {
+		observe(nil, errRefresh)
 		if isCredentialRejected(errRefresh) {
 			logger.Error("授权刷新被拒绝（供应商=%s）：%T", vendor.ID(), errRefresh)
 			return nil, core.ToPluginError(errRefresh)
@@ -527,6 +529,12 @@ func (a *App) handleAuthLoginPoll(request []byte) ([]byte, error) {
 				Status:  pluginapi.AuthLoginStatusError,
 				Message: errLimit.Error(),
 			})
+		}
+		a.authorizationSaved(response.Auth.FileName, response.Auth.StorageJSON, true)
+		for _, entry := range response.Auths {
+			if entry.FileName != response.Auth.FileName {
+				a.authorizationSaved(entry.FileName, entry.StorageJSON, true)
+			}
 		}
 	}
 	return core.OKEnvelope(response)

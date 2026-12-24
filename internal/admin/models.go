@@ -212,6 +212,7 @@ func (s *Service) modelToggleHandler(req pluginapi.ManagementRequest) pluginapi.
 		return JSONResponse(http.StatusBadRequest, map[string]any{"ok": false, "error": "请先选择要操作的模型"})
 	}
 	s.deps.Model().SetDisabled(targets, body.Disabled)
+	s.routingHealthChanged()
 	verb := "启用"
 	if body.Disabled {
 		verb = "禁用"
@@ -258,5 +259,6 @@ func (s *Service) modelAliasHandler(req pluginapi.ManagementRequest) pluginapi.M
 		})
 	}
 	s.deps.Model().SetAlias(vendorID, bare, alias)
+	s.routingHealthChanged()
 	return JSONResponse(http.StatusOK, map[string]any{"ok": true})
 }

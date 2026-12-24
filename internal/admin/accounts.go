@@ -333,6 +333,9 @@ func (s *Service) handleAccountEnabledRequest(req pluginapi.ManagementRequest) p
 		changed++
 		results = append(results, result)
 	}
+	if changed > 0 {
+		s.routingHealthChanged()
+	}
 	return JSONResponse(http.StatusOK, map[string]any{"ok": true, "changed": changed, "results": results})
 }
 
@@ -426,6 +429,9 @@ func (s *Service) purgeAccountState(raw []byte, fileName string) {
 	// 与 tasks.checkinHistoryKey 同口径（vendor.ID() + FileID）：ParseCredential
 	// 已按解析结果补齐 vendor 字段，这里不会再出现空供应商前缀。
 	historyKey := state.CheckinHistoryKey(credential.VendorIDValue(), fileID)
+	if health, ok := s.deps.(AuthorizationHealth); ok {
+		health.ForgetAccountHealth(AccountID(credential.VendorIDValue(), fileID, ""))
+	}
 	s.deps.MutateState(func(current *state.State) {
 		delete(current.Checkin, fileID)
 		delete(current.CheckinHistory, historyKey)
@@ -547,7 +553,7 @@ func (s *Service) handleAccountAddRequest(req pluginapi.ManagementRequest) plugi
 		return JSONResponse(http.StatusBadRequest, map[string]any{"ok": false, "error": errLimit.Error()})
 	}
 
-	if errSave := s.saveAuthFile(callbackID, fileName, rawJSON); errSave != nil {
+	if errSave := s.saveNewAuthorization(callbackID, fileName, rawJSON); errSave != nil {
 		return JSONResponse(http.StatusInternalServerError, map[string]any{"ok": false, "error": errSave.Error()})
 	}
 	logger.Info("已为供应商 %s 添加授权文件", vendor.ID())

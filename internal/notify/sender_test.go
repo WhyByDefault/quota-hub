@@ -87,6 +87,9 @@ func TestWebhookSenderErrorsAndNoSecretLeak(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "19001") {
 			t.Fatalf("200 响应里的业务失败应报错，实际 %v", err)
 		}
+		if strings.Contains(err.Error(), "token invalid") {
+			t.Fatal("错误信息含 Webhook 响应原文")
+		}
 	})
 
 	t.Run("generic ok false", func(t *testing.T) {
@@ -96,7 +99,7 @@ func TestWebhookSenderErrorsAndNoSecretLeak(t *testing.T) {
 		defer server.Close()
 		cfg := Config{WebhookURL: server.URL + "/hook/x", WebhookType: TypeGeneric}.Normalize()
 		err := NewWebhookSender(cfg).Send(context.Background(), Message{Title: "t"})
-		if err == nil || !strings.Contains(err.Error(), "denied") {
+		if err == nil || !strings.Contains(err.Error(), "ok=false") || strings.Contains(err.Error(), "denied") {
 			t.Fatalf("ok=false 应报错，实际 %v", err)
 		}
 	})

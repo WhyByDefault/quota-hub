@@ -44,7 +44,7 @@ func (s *Service) RecordUpstreamError(vendorID, fileID, authID string, occurredA
 		RequestID:           id,
 		OccurredAt:          occurredAt.UTC(),
 		VendorID:            vendorID,
-		ChannelID:           opaqueAccountID(quotaCacheKey(vendorID, fileID, authID)),
+		ChannelID:           AccountID(vendorID, fileID, authID),
 		hostAuthID:          opaqueAccountID(strings.TrimSpace(authID)),
 	}
 	history := &s.upstreamErrors
@@ -110,7 +110,7 @@ func (s *Service) fillUpstreamHealth(req pluginapi.ManagementRequest, records []
 	auths, _ := hostbridge.ListAuths(ctx, hostbridge.RequestCallbackID(req), s.registry)
 	healthByChannel := make(map[string]string, len(auths))
 	for _, auth := range auths {
-		health := diagnosticHealth(auth)
+		health := HostHealth(auth)
 		for _, id := range []string{auth.ID, auth.AuthIndex} {
 			if channel := opaqueAccountID(strings.TrimSpace(id)); channel != "" {
 				healthByChannel[channel] = health
@@ -122,7 +122,8 @@ func (s *Service) fillUpstreamHealth(req pluginapi.ManagementRequest, records []
 	}
 }
 
-func diagnosticHealth(auth core.HostAuth) string {
+// HostHealth 归一化 CPA 当前凭证状态，供管理诊断使用。
+func HostHealth(auth core.HostAuth) string {
 	switch {
 	case auth.Disabled || auth.Status == "disabled":
 		return "disabled"

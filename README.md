@@ -177,6 +177,26 @@ OpenAI 兼容对话仍使用原有的 HTTP 错误响应和 SSE 终止错误。�
 
 `upstream_status` 是观测到的上游 HTTP 状态，可与宿主用于重试和冷却的状态不同。已知的业务码用字符串表示，缺失或无法安全确认时用 `null`。无法确认上游 HTTP 状态时也用 `null`。`channel_id` 与同一凭证的 `summary.accounts[].account_id` 使用同一派生规则，缺少可用标识时为空字符串。`health` 来自查询时的 CPA 凭证状态，可取 `active`、`unavailable`、`disabled`、`error`、`unknown`。查询只读宿主快照，不向上游发请求。客户端应忽略新增字段和未知枚举值。
 
+### 渠道健康与恢复
+
+真实流量遇到 401、会话失效或账号级额度耗尽时，插件摘除对应账号。供应商明确返回模型权限或独立模型额度故障时，只摘除该账号下的模型。429 和 Trae SSE `4011` 按账号冷却。混池优先转给仍可用的候选。若 CPA 把候选交给插件且全部被摘除，返回 HTTP 503 和 `channel_unavailable`。CPA 提前过滤冷却候选时保留宿主原有错误。
+
+软故障默认退避 5 分钟、15 分钟、1 小时、6 小时，后续维持上限。上游明确给出的更长 `Retry-After` 和 CPA 的候选冷却仍然有效。冷却到期后，下一次合适的真实请求获得唯一一次试探机会。成功则重置退避，失败则进入下一阶段。账号和模型状态随 `state.json` 保存。排程继续执行现有免费保活和额度读取。
+
+通过插件添加凭证、粘贴授权回调、完成短信登录或通过 CPA 的插件登录时，保存后自动查询一次额度并发起一次最小流式连通检查。自检使用 `max_tokens=1`，供应商协议要求更高上限时沿用其兼容规则，收到首个生成片段或完成帧即停止读取。自检可能消耗少量额度。供应商不提供额度查询时，仍执行连通检查。直接替换宿主凭证文件后可手动发起自检。失败账号保持待人工恢复。设有 Webhook 或 SMTP 且启用 `notify_alerts` 时，进入人工恢复态或已发布别名全部渠道不可用会通知一次。两条通知链路保留各自的短重试，同一故障持续期间不会由新请求重复触发。
+
+| 管理路径 | 用途 |
+| --- | --- |
+| `GET /v0/management/plugins/freetier/health` | 返回 `schema_version: 1`、`accounts` 和 `aliases`。只读本地状态和 CPA 注册表，不请求上游。 |
+| `POST /v0/management/plugins/freetier/health/recheck` | 提交 `{"account_id":"<派生 ID>"}` 复查一个启用账号。可传 `model_id` 指定该账号支持的官方模型 ID。返回 HTTP 202 后通过 GET 读取结果。同一账号自检中返回 409。 |
+
+两条路径均使用 CPA 管理鉴权并返回 `Cache-Control: no-store`。成员、匿名调用者及原生代理 Key 无法访问。恢复账号级故障时，插件在确认凭证仍匹配的情况下尝试清除该凭证的 CPA 旧冷却。调用结果记录在 `last_self_check.host_cooldown_reset`，宿主不支持时仍保留既有宿主冷却。
+
+- `accounts[].account_id` 与 `summary.accounts[].account_id` 及 `upstream-errors.records[].channel_id` 同源。`models` 只列出有独立健康记录的模型，账号级状态适用于该账号的全部模型。
+- `status` 包含 `healthy`、`cooling_down`、`half_open`、`checking`、`manual_required`，也可回落为宿主的 `unavailable`、`error`、`disabled` 或 `unknown`。独立的 `host_health` 与错误诊断的 `health` 使用同一 CPA 快照规则。`summary.health` 继续用于账号展示，可受历史额度读取结果和凭证过期时间影响。
+- `cooldown_stage` 为 0 或 1–4，`next_probe_at` 为 UTC 时间或 `null`。需要人工处理时有 `manual_reason`。`last_error` 沿用错误诊断的脱敏分类、处理动作和业务码白名单。`last_self_check` 包含 UTC 时间、额度检查结果和连通检查结果。缺失时返回 `null`。
+- `aliases` 以已配置的对外别名为单位，提供渠道总数以及可用、自检中和宿主状态未确认的渠道数。恢复前的半开候选仍计为故障中。别名通知携带 `alias_id`，可在此查询关联到别名。
+
 成员只收到自身请求的安全错误。管理员可用 `request_id` 关联插件日志与记录。诊断和插件错误日志只使用固定摘要与已知分类。CPA 的原始请求日志由宿主的 `request-log` 设置控制。
 
 ### 3. 模型别名与跨供应商路由
@@ -389,6 +409,7 @@ Doctor 检查凭证解析、缺失和权限、Token 临期与已过期、混池�
 | `notify_include_history` | bool | `false` | 日报中附带各账号当天签到历史摘要 |
 | `notify_dedup_minutes` | int | `60` | 同一异常告警的去重窗口（分钟，0 回落默认值） |
 | `notify_token_expiry_days` | int | `3` | Token 过期预警提前天数（0 回落默认值） |
+| `health_max_cooldown_minutes` | int | `360` | 插件退避上限及第四阶段时长，1–10080 分钟。更长的上游 `Retry-After` 仍生效。 |
 
 ## 项目架构
 

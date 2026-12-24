@@ -10,6 +10,27 @@ import (
 	"freetier2api-plugin/internal/hostbridge/hostbridgetest"
 )
 
+func TestFetchBalanceDistinguishesMissingAndZeroPoints(t *testing.T) {
+	hostbridgetest.UseLoopbackHost(t)
+	for _, tc := range []struct {
+		body string
+		fail bool
+	}{
+		{`{"code":0,"data":{}}`, true},
+		{`{"code":0,"data":{"available_points":null}}`, true},
+		{`{"code":0,"data":{"available_points":"0"}}`, false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		points, err := FetchBalance(context.Background(), server.URL, &Credential{AccessToken: "offline-fixture"})
+		server.Close()
+		if (err != nil) != tc.fail || points != 0 {
+			t.Fatalf("余额响应 %s → %d，%v", tc.body, points, err)
+		}
+	}
+}
+
 // TestApplyGrantHeadersUsesDesktopEnum 锁住登录奖励接口的平台枚举与组织头。
 func TestApplyGrantHeadersUsesDesktopEnum(t *testing.T) {
 	req, errNew := http.NewRequest(http.MethodPost, "https://example.test", nil)

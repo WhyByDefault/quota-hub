@@ -84,3 +84,5 @@ plugins:
       # notify_include_history: false
       # notify_dedup_minutes: 60
       # notify_token_expiry_days: 3
+      # 渠道软故障半开退避上限（分钟，1–10080；缺省 360）。
+      # health_max_cooldown_minutes: 360

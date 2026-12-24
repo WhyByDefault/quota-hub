@@ -71,6 +71,11 @@ func opaqueAccountID(key string) string {
 	return hex.EncodeToString(digest[:])
 }
 
+// AccountID 返回跨账号汇总、诊断和健康视图共享的派生标识。
+func AccountID(vendorID, fileID, authID string) string {
+	return opaqueAccountID(quotaCacheKey(vendorID, fileID, authID))
+}
+
 func aggregateSummary(accounts []accountSummary, history state.QuotaHistory, aliases []summaryAlias, today string, now time.Time) summaryPayload {
 	out := summaryPayload{
 		SchemaVersion: 1,

@@ -2,6 +2,7 @@
 
 import http.client
 import json
+from datetime import datetime, timedelta, timezone
 import os
 import ssl
 import subprocess
@@ -10,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from members_http import (
-    ADMIN_KEY, CHAT_PATH, HOST_PORT, NATIVE_KEY, UPSTREAM_ERRORS_PATH,
+    ADMIN_KEY, CHAT_PATH, HEALTH_PATH, HOST_PORT, NATIVE_KEY, UPSTREAM_ERRORS_PATH,
     Upstream, http_request, running_host,
 )
 
@@ -186,6 +187,47 @@ def verify(trae, healthy, stream, partial=False, business_code=4011):
     print(f"Trae SSE {business_code} 混池回归通过（流式={stream}，首帧后={partial}）")
 
 
+def verify_half_open(trae, healthy):
+    prepare_fixture(healthy.server_port)
+    config = Path("config.yaml")
+    config.write_text(config.read_text().replace("cost_priority_routing: true", "cost_priority_routing: false"))
+    trae.calls = 0
+    trae.partial = False
+    trae.business_code = 4011
+    # 先让 Trae 成为唯一的别名渠道，以验证真实故障写入账号冷却。
+    state_path = Path("state/state.json")
+    initial = json.loads(state_path.read_bytes())
+    auto_path = Path("auths/autoclawcn-test.json")
+    auto_saved = auto_path.read_bytes()
+    auto_path.unlink()
+    with running_host((POOL,)):
+        status, _ = chat(False)
+        assert status in (429, 503) and trae.calls == 1
+        status, _, raw = http_request("GET", HEALTH_PATH, ADMIN_KEY)
+        assert status == 200
+        account = next(row for row in json.loads(raw)["accounts"] if row["vendor_id"] == "traecn")
+        assert account["status"] == "cooling_down" and account["cooldown_stage"] == 1
+        assert account["last_error"]["upstream_code"] == "4011"
+
+    # 用以前已到期的持久化时刻触发半开，无需等待真实五分钟。
+    auto_path.write_bytes(auto_saved)
+    cooled = json.loads(state_path.read_bytes())
+    cooled["model_aliases"] = initial["model_aliases"]
+    cooled["channel_health"][account["account_id"]]["next_probe_at"] = (
+        datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
+    state_path.write_text(json.dumps(cooled), encoding="utf-8")
+    with running_host((POOL,)):
+        before = healthy.chat_count()
+        status, body = chat(False)
+        assert status == 200 and b"fixture-ok" in body and healthy.chat_count() == before + 1
+        assert trae.calls == 2, "冷却到期后未放行真实试探"
+        status, _, raw = http_request("GET", HEALTH_PATH, ADMIN_KEY)
+        assert status == 200
+        account = next(row for row in json.loads(raw)["accounts"] if row["vendor_id"] == "traecn")
+        assert account["status"] == "cooling_down" and account["cooldown_stage"] == 2
+    print("PASS: CPA 混池在冷却到期后放行半开试探并在失败时拉长退避")
+
+
 if __name__ == "__main__":
     with start_trae() as trae, Upstream() as healthy:
         healthy.release_stream.set()
@@ -194,4 +236,7 @@ if __name__ == "__main__":
         verify(trae, healthy, stream=False)
         verify(trae, healthy, stream=True)
         verify(trae, healthy, stream=True, partial=True)
+        verify(trae, healthy, stream=False, business_code=4001)
+        verify(trae, healthy, stream=False, business_code=1005)
         verify(trae, healthy, stream=True, partial=True, business_code=1005)
+        verify_half_open(trae, healthy)

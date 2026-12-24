@@ -91,6 +91,10 @@ func (a *App) handleExecutorExecute(request []byte) ([]byte, error) {
 		}
 		ctx = hostbridge.WithHTTPAdmission(ctx, prepared.admit)
 	}
+	attempt, errHealth := a.beginHealthAttempt(prepared.healthTarget())
+	if errHealth != nil {
+		return nil, errHealth
+	}
 	response, errExecute := prepared.vendor.Execute(ctx, prepared.credential, prepared.executeRequest())
 	if errExecute == nil && response != nil {
 		if failure := core.OpenAIExecutionError(response.Payload); failure != nil {
@@ -99,8 +103,9 @@ func (a *App) handleExecutorExecute(request []byte) ([]byte, error) {
 	}
 	a.admin.RecordAliasExecution(prepared.alias, prepared.vendor.ID(), errExecute)
 	if errExecute != nil {
-		return nil, a.executionError(prepared, errExecute)
+		return nil, a.executionError(prepared, attempt, ctx, errExecute)
 	}
+	a.finishHealthAttempt(attempt, core.ExecutionDiagnostic{}, nil, canceledHealthAttempt(ctx, nil))
 	return core.OKEnvelope(response)
 }
 
@@ -283,8 +288,17 @@ func (a *App) runStreamExecution(streamCtx context.Context, cancelStream context
 		errForward = prepared.admit()
 		ctx = hostbridge.WithHTTPAdmission(ctx, prepared.admit)
 	}
+	var attempt healthAttempt
+	var rejected error
 	if errForward == nil {
-		errForward = prepared.vendor.ExecuteStream(ctx, prepared.credential, prepared.executeRequest(), sink)
+		attempt, rejected = a.beginHealthAttempt(prepared.healthTarget())
+		if rejected == nil {
+			errForward = prepared.vendor.ExecuteStream(ctx, prepared.credential, prepared.executeRequest(), sink)
+		}
+	}
+	if rejected != nil {
+		closeStream(callbackID, streamID, core.ToPluginError(rejected).(*core.PluginError))
+		return
 	}
 	// 宿主侧取消的流没有完整的供应商执行结果。
 	if streamCtx.Err() == nil {
@@ -292,9 +306,10 @@ func (a *App) runStreamExecution(streamCtx context.Context, cancelStream context
 	}
 	// 下游主动断开会取消上下文，那不是错误，不该发错误帧给客户端。
 	if errForward != nil && streamCtx.Err() == nil {
-		closeStream(callbackID, streamID, a.executionError(prepared, errForward))
+		closeStream(callbackID, streamID, a.executionError(prepared, attempt, ctx, errForward))
 		return
 	}
+	a.finishHealthAttempt(attempt, core.ExecutionDiagnostic{}, nil, canceledHealthAttempt(streamCtx, errForward))
 	closeStream(callbackID, streamID, nil)
 }
 
@@ -591,9 +606,11 @@ func (a *App) handleQuotaFetch(request []byte) ([]byte, error) {
 	// 此前这里直接单发一次 provider.Quota()，于是 MiniMax（access token 只有
 	// 1 小时有效期）在宿主面板上会周期性挂 401，而同一时刻控制台刷新却是好的——
 	// 同一批上游、同一批凭证，两条路径的重试策略不该分裂。
+	observe := a.observeAccountHealth(vendor, credential, authID)
 	response, errQuota := queryVendorQuota(ctx, credential, provider, func() *core.Credential {
 		return a.refreshedQuotaCredential(ctx, "", authID, vendor)
 	})
+	observe(response, errQuota)
 	if errQuota != nil {
 		// 宿主契约里没有「这是上次的读数」这种表达（QuotaFetchResponse 不带
 		// stale 字段），所以这里不能拿旧值充新值——那会让宿主面板把过期的

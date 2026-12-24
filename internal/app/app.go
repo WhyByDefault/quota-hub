@@ -57,6 +57,7 @@ type App struct {
 	credentialCache map[string]credentialCacheEntry
 
 	backgroundMu     sync.Mutex
+	backgroundCtx    context.Context
 	backgroundCancel context.CancelFunc
 	backgroundWG     sync.WaitGroup
 
@@ -65,9 +66,10 @@ type App struct {
 	streamWG      sync.WaitGroup
 	nextStreamKey uint64
 
-	pool  *auth.Pool
-	tasks *tasks.Service
-	admin *admin.Service
+	pool   *auth.Pool
+	tasks  *tasks.Service
+	admin  *admin.Service
+	health healthRuntime
 }
 
 // New 构造一个 App。
@@ -88,6 +90,13 @@ func New(opts Options) (*App, error) {
 		store:           state.NewStore(),
 		credentialCache: map[string]credentialCacheEntry{},
 		streamCancels:   map[uint64]context.CancelFunc{},
+		health: healthRuntime{
+			changed: map[string]uint64{},
+			reset:   map[string]uint64{},
+			probes:  map[string]uint64{},
+			checks:  map[string]*healthCheckRun{},
+			wake:    make(chan struct{}, 1),
+		},
 	}
 	if opts.Host != nil {
 		a.host = opts.Host

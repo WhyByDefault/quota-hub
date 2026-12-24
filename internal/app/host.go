@@ -65,21 +65,29 @@ func (a *App) StartBackgroundWork() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	a.backgroundCtx = ctx
 	a.backgroundCancel = cancel
 	a.tasks.Start(ctx)
+	a.backgroundWG.Add(1)
+	go func() {
+		defer a.backgroundWG.Done()
+		a.runHealthMonitor(ctx)
+	}()
+	a.wakeHealthMonitor()
 }
 
 // StopBackgroundWork 取消后台循环并等待退出。
 func (a *App) StopBackgroundWork() {
 	a.backgroundMu.Lock()
 	cancel := a.backgroundCancel
+	a.backgroundCtx = nil
 	a.backgroundCancel = nil
 	a.backgroundMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	a.tasks.Stop()
 	a.backgroundWG.Wait()
+	a.tasks.Stop()
 	// 写盘是合并到短窗口里做的（state.saveDelay）：关停前必须 Flush——它既把
 	// 窗口内的改动写掉，也取消挂起的定时器（否则卸载后定时器仍会醒来碰状态）。
 	a.store.Flush()
