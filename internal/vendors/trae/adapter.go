@@ -214,7 +214,7 @@ func (v *adapter) Execute(ctx context.Context, cred *core.Credential, req *core.
 		catalog:    &v.catalog,
 	})
 	if errChat != nil {
-		return nil, core.ToPluginError(errChat)
+		return nil, errChat
 	}
 	return &pluginapi.ExecutorResponse{
 		Payload: payload,

@@ -17,6 +17,7 @@ import (
 )
 
 const (
+	benefitMissingMessage = "CodeArts 上游缺少免费福利配额"
 	// benefitCodeMarker 是「账号对该模型没有免费福利配额」的 InferHub 错误码前缀。
 	benefitCodeMarker = "InferHub.4004.200"
 	benefitMsgMarker  = "benefit not found"
@@ -63,8 +64,7 @@ func Classify(status int, body string) *core.Failure {
 
 // ErrorFromPayload 识别 HTTP 200 响应体 / SSE data: 帧里的业务错误信封。
 //
-// 返回的 Failure 不带 Status：这条错误发生在「传输成功」的响应里，状态码由
-// 分类推导（见 core.Failure.HTTPStatus），而不是照抄上游的 200。
+// 流内业务错误保留上游的 HTTP 200，宿主处置状态由分类推导。
 func ErrorFromPayload(payload []byte) (*core.Failure, bool) {
 	var envelope errorEnvelope
 	if errUnmarshal := json.Unmarshal(payload, &envelope); errUnmarshal != nil {
@@ -73,22 +73,9 @@ func ErrorFromPayload(payload []byte) (*core.Failure, bool) {
 	if !envelope.carriesError() {
 		return nil, false
 	}
-	return classifyFailure(0, strings.TrimSpace(envelope.ErrorCode), core.FirstNonEmpty(envelope.ErrorMsg, envelope.ErrorMessage, envelope.Message, envelope.errorField()), true), true
-}
-
-// OpenAIErrorFrame 把业务错误翻成 OpenAI 错误帧。
-//
-// 宿主只认 {"error":{"message":...}} 形态的终止帧（见宿主 chunkTerminalError）：
-// 认不出上游帧时它会用「流提前结束」覆盖真实原因，这正是 issue #58 的现象。
-func OpenAIErrorFrame(failure *core.Failure) ([]byte, error) {
-	failure = dialogueFailure(failure)
-	return json.Marshal(map[string]any{
-		"error": map[string]any{
-			"message": failure.Msg,
-			"type":    "upstream_error",
-			"code":    failure.Code,
-		},
-	})
+	failure := classifyFailure(0, strings.TrimSpace(envelope.ErrorCode), core.FirstNonEmpty(envelope.ErrorMsg, envelope.ErrorMessage, envelope.Message, envelope.errorField()), true)
+	failure.Status = http.StatusOK
+	return failure, true
 }
 
 // classifyFailure 归纳 (status, code, msg) → Failure。
@@ -101,13 +88,13 @@ func classifyFailure(status int, code, msg string, payloadErr bool) *core.Failur
 		// STS security token 过期是**可续期**的凭证问题：refresh_token 能换一套
 		// 新凭据。状态按 401 归一，宿主的保活重试才会先刷新再重查，而不是把
 		// 账号直接标成不可用。
-		return &core.Failure{Kind: core.FailureKindCredential, Status: http.StatusUnauthorized, Msg: "CodeArts 上游临时凭证已过期"}
+		return &core.Failure{Kind: core.FailureKindCredential, Status: status, HostStatus: http.StatusUnauthorized, Code: safeErrorCode(code), Msg: "CodeArts 上游临时凭证已过期"}
 	case status == http.StatusUnauthorized || status == http.StatusForbidden ||
 		strings.Contains(code, "ExpiredToken") || strings.Contains(code, "InvalidToken"):
 		failure := &core.Failure{Kind: core.FailureKindCredential, Status: status, Msg: "CodeArts 上游拒绝凭证"}
 		if isBenefitMissing(code, msg) {
-			failure.Code = benefitCodeMarker
-			failure.Msg = "CodeArts 上游缺少免费福利配额"
+			failure.Code = safeErrorCode(code)
+			failure.Msg = benefitMissingMessage
 		}
 		return failure
 	case isBenefitMissing(code, msg):
@@ -115,21 +102,21 @@ func classifyFailure(status int, code, msg string, payloadErr bool) *core.Failur
 			// 该账号对这个模型没有免费福利：换模型或换账号即可，凭证本身没坏。
 			// 归到 model_blocked（可重试、404）而不是 credential——401 会让宿主
 			// 直接禁用凭证，把「某个模型不可用」升级成「账号失效」。
-			return &core.Failure{Kind: core.FailureKindModelBlocked, Code: benefitCodeMarker, Msg: "CodeArts 上游缺少免费福利配额"}
+			return &core.Failure{Kind: core.FailureKindModelBlocked, Code: safeErrorCode(code), Msg: benefitMissingMessage}
 		}
-		return &core.Failure{Kind: core.FailureKindCredential, Status: status, Code: benefitCodeMarker, Msg: "CodeArts 上游缺少免费福利配额"}
+		return &core.Failure{Kind: core.FailureKindCredential, Status: status, Code: safeErrorCode(code), Msg: benefitMissingMessage}
 	case status == http.StatusTooManyRequests || strings.Contains(code, "Throttling"):
-		return &core.Failure{Kind: core.FailureKindRateLimit, Status: status, Msg: "CodeArts 上游请求受限，请稍后重试"}
+		return &core.Failure{Kind: core.FailureKindRateLimit, Status: status, Code: safeErrorCode(code), Msg: "CodeArts 上游请求受限，请稍后重试"}
 	case status >= 500:
 		return &core.Failure{Kind: core.FailureKindTransient, Status: status, Msg: "CodeArts 上游服务暂时不可用"}
 	default:
-		return &core.Failure{Kind: core.FailureKindClient, Status: status, Msg: "CodeArts 上游请求失败"}
+		return &core.Failure{Kind: core.FailureKindClient, Status: status, Code: safeErrorCode(code), Msg: "CodeArts 上游请求失败"}
 	}
 }
 
 // dialogueFailure 只为对话错误追加操作指引；管理页刚执行完签到时不重复催领。
 func dialogueFailure(failure *core.Failure) *core.Failure {
-	if failure.Code != benefitCodeMarker {
+	if failure.Msg != benefitMissingMessage {
 		return failure
 	}
 	copy := *failure
@@ -155,4 +142,14 @@ func isSecurityTokenExpired(code, msg string) bool {
 func isBenefitMissing(code, msg string) bool {
 	return strings.Contains(code, benefitCodeMarker) ||
 		strings.Contains(strings.ToLower(msg), benefitMsgMarker)
+}
+
+// safeErrorCode 保留 CodeArts 已知常量，错误字段中的自由文本不得出现在 Failure.Error。
+func safeErrorCode(code string) string {
+	switch code {
+	case benefitCodeMarker, "4004", "APIG.0602":
+		return code
+	default:
+		return ""
+	}
 }

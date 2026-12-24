@@ -3,6 +3,7 @@ package codearts
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -64,28 +65,18 @@ func TestClampMaxTokensPassesThroughUntouched(t *testing.T) {
 	}
 }
 
-// TestForwardStreamConvertsBusinessErrorFrame 验证 data: 帧里的业务错误被翻成
-// OpenAI 错误帧，而不是原样交给宿主（宿主认不出就会被「流提前结束」覆盖）。
-func TestForwardStreamConvertsBusinessErrorFrame(t *testing.T) {
+// TestForwardStreamStopsOnBusinessError 验证业务错误通过执行器收尾。
+func TestForwardStreamStopsOnBusinessError(t *testing.T) {
 	body := "data: " + streamErrorFrame + "\n\ndata: [DONE]\n\n"
-	var emitted []string
+	emitted := 0
 	errForward := ForwardStream(strings.NewReader(body), func(payload []byte) error {
-		emitted = append(emitted, string(payload))
+		emitted++
 		return nil
 	})
-	if errForward != nil {
-		t.Fatalf("ForwardStream: %v", errForward)
-	}
-	if len(emitted) != 1 {
-		t.Fatalf("只应下发一帧转换后的错误，实际 %d 帧: %v", len(emitted), emitted)
-	}
-	for _, want := range []string{`"upstream_error"`, benefitHint} {
-		if !strings.Contains(emitted[0], want) {
-			t.Fatalf("错误帧缺少 %q: %s", want, emitted[0])
-		}
-	}
-	if strings.Contains(emitted[0], "error_code") || strings.Contains(emitted[0], "fixture-0001") {
-		t.Fatalf("下发帧必须已是 OpenAI 形态: %s", emitted[0])
+	failure, ok := errForward.(*core.Failure)
+	if !ok || failure.Code != benefitCodeMarker || failure.Msg != benefitHint || failure.Status != http.StatusOK ||
+		failure.HTTPStatus() != http.StatusBadRequest || failure.Retryable() || emitted != 0 {
+		t.Fatal("业务错误必须作为已分类的失败交给执行器")
 	}
 }
 

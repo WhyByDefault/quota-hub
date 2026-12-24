@@ -15,6 +15,8 @@ from pathlib import Path
 ADMIN_KEY = "offline-admin-fixture"
 NATIVE_KEY = "offline-native-fixture"
 MEMBERS_PATH = "/v0/management/plugins/freetier/members"
+UPSTREAM_ERRORS_PATH = "/v0/management/plugins/freetier/upstream-errors"
+PRIVATE_ERROR_TEXT = "synthetic-private-upstream-detail"
 CHAT_PATH = "/v1/chat/completions"
 UPSTREAM_PREFIX = "/autoclaw-proxy/proxy/"
 MODEL = "autoclawcn-fixture-model"
@@ -37,6 +39,7 @@ class Upstream(ThreadingHTTPServer):
         self.stream_started = threading.Event()
         self.release_stream = threading.Event()
         self.redirect_status = None
+        self.failure_status = None
 
     def chat_count(self):
         with self.lock:
@@ -86,6 +89,11 @@ class UpstreamHandler(BaseHTTPRequestHandler):
             self.send_header("Location", CLINE_REDIRECT)
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+        if self.server.failure_status:
+            self.send_json({
+                "error": {"code": "synthetic-private-code", "message": PRIVATE_ERROR_TEXT},
+            }, self.server.failure_status)
             return
         reply = {"id": "chatcmpl-fixture", "created": 1, "model": "fixture-model"}
         if not request.get("stream"):
@@ -480,6 +488,56 @@ def verify_guidance_ignores_upstream_redirects(upstream):
     print("PASS: 同源 307/308 场景验证入口返回最小调用示例，两条路径均零上游 POST", flush=True)
 
 
+def verify_upstream_errors(upstream):
+    for upstream_status, code, action in (
+        (400, "upstream_client", "check_request"),
+        (401, "upstream_credential", "reauthenticate"),
+        (429, "upstream_soft_rate", "wait_cooldown"),
+    ):
+        with running_host():
+            invited = management("错误诊断成员", "POST", 201, body={
+                "display_name": f"error-fixture-{upstream_status}", "allowed_models": [MODEL],
+            })
+            key = invited["api_key"]
+            upstream.failure_status = upstream_status
+            try:
+                status, _, raw = chat(key)
+            finally:
+                upstream.failure_status = None
+            assert status == upstream_status, f"HTTP {status}，预期 {upstream_status}"
+            assert PRIVATE_ERROR_TEXT.encode() not in raw and b"synthetic-private-code" not in raw
+            failure = json.loads(raw)["error"]
+            assert failure["code"] == code and failure["action"] == action, (upstream_status, sorted(failure))
+            request_id = failure["request_id"]
+            assert request_id in failure["message"]
+            assert "upstream_status" not in failure and "channel_id" not in failure and "upstream_code" not in failure
+            path = UPSTREAM_ERRORS_PATH + "?request_id=" + request_id
+            for unauthorized in (None, key, NATIVE_KEY):
+                denied, _, content = http_request("GET", path, unauthorized)
+                assert denied == 401 and b"records" not in content
+            status, cache, raw = http_request("GET", path, ADMIN_KEY)
+            assert status == 200 and cache == "no-store"
+            payload = json.loads(raw)
+            assert payload["schema_version"] == 1 and len(payload["records"]) == 1
+            record = payload["records"][0]
+            assert record["request_id"] == request_id and record["upstream_status"] == upstream_status
+            assert record["vendor_id"] == "autoclawcn" and len(record["channel_id"]) == 64
+            assert record["upstream_code"] is None and record["action"] == action
+            assert record["occurred_at"].endswith("Z") and record["health"] != "unknown"
+            status, _, summary = http_request("GET", UPSTREAM_ERRORS_PATH.replace("upstream-errors", "summary"),
+                                              ADMIN_KEY)
+            assert status == 200 and any(
+                account["account_id"] == record["channel_id"] for account in json.loads(summary)["accounts"]
+            ), "诊断渠道标识未能关联账号汇总"
+            assert PRIVATE_ERROR_TEXT.encode() not in raw and b"autoclawcn-test" not in raw
+            logs = Path("host.log").read_bytes()
+            assert b"request_id=" + request_id.encode() in logs
+            for log in (Path("host.log"), *Path("logs").glob("*.log")):
+                contents = log.read_bytes()
+                assert PRIVATE_ERROR_TEXT.encode() not in contents and b"synthetic-private-code" not in contents
+    print("PASS: 上游 HTTP 400、401、429 的成员响应、管理诊断、关联日志和权限隔离", flush=True)
+
+
 if __name__ == "__main__":
     with Upstream() as upstream:
         prepare_fixture(upstream.server_port)
@@ -490,6 +548,7 @@ if __name__ == "__main__":
             verify_connect(upstream)
             verify_model_boundary(upstream)
             verify_guidance_ignores_upstream_redirects(upstream)
+            verify_upstream_errors(upstream)
         finally:
             upstream.shutdown()
             thread.join()

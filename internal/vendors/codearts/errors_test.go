@@ -1,7 +1,6 @@
 package codearts
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -70,37 +69,6 @@ func TestClassifyEmptyBodyIsReadable(t *testing.T) {
 	failure := Classify(http.StatusInternalServerError, "")
 	if failure.Kind != core.FailureKindTransient || failure.Msg != "CodeArts 上游服务暂时不可用" {
 		t.Fatalf("failure = %+v, want transient + readable status text", failure)
-	}
-}
-
-// TestOpenAIErrorFrame 锁定错误帧形态：宿主只认 {"error":{"message":...}}。
-func TestOpenAIErrorFrame(t *testing.T) {
-	failure, okFailure := ErrorFromPayload([]byte(streamErrorFrame))
-	if !okFailure {
-		t.Fatal("fixture 必须是可识别的业务错误")
-	}
-	frame, errFrame := OpenAIErrorFrame(failure)
-	if errFrame != nil {
-		t.Fatalf("marshal error frame: %v", errFrame)
-	}
-	var payload struct {
-		Error struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
-			Code    string `json:"code"`
-		} `json:"error"`
-	}
-	if errUnmarshal := json.Unmarshal(frame, &payload); errUnmarshal != nil {
-		t.Fatalf("decode error frame: %v (%s)", errUnmarshal, frame)
-	}
-	if strings.Contains(string(frame), "fixture-0001") {
-		t.Fatal("错误帧泄露上游追踪字段")
-	}
-	if !strings.Contains(payload.Error.Message, benefitHint) || strings.Contains(failure.Msg, benefitHint) {
-		t.Fatal("对话帧应追加指引且不修改原始分类错误")
-	}
-	if payload.Error.Type != "upstream_error" || payload.Error.Code != "InferHub.4004.200" {
-		t.Fatalf("error frame = %+v", payload.Error)
 	}
 }
 

@@ -34,24 +34,24 @@ var deadMarkers = []string{
 // Classify 按 HTTP 状态码、业务码与响应体分类一个上游错误。
 func Classify(status int, code int64, body string) *core.Failure {
 	if DeadCode(code) {
-		return failure(http.StatusUnauthorized, code, body, core.FailureKindSessionDead)
+		return failure(status, http.StatusUnauthorized, code, body, core.FailureKindSessionDead)
 	}
 	lower := strings.ToLower(body)
 	for _, marker := range hardCreditMarkers {
 		if strings.Contains(lower, marker) {
-			return failure(http.StatusPaymentRequired, code, body, core.FailureKindHardCredit)
+			return failure(status, http.StatusPaymentRequired, code, body, core.FailureKindHardCredit)
 		}
 	}
 	for _, marker := range deadMarkers {
 		if strings.Contains(lower, marker) {
-			return failure(http.StatusUnauthorized, code, body, core.FailureKindSessionDead)
+			return failure(status, http.StatusUnauthorized, code, body, core.FailureKindSessionDead)
 		}
 	}
 	switch {
 	case status == http.StatusPaymentRequired:
-		return failure(status, code, body, core.FailureKindHardCredit)
+		return failure(status, 0, code, body, core.FailureKindHardCredit)
 	case status == http.StatusTooManyRequests:
-		return failure(status, code, body, core.FailureKindSoftRate)
+		return failure(status, 0, code, body, core.FailureKindSoftRate)
 	}
 	kind := core.ClassifyStatus(status)
 	return &core.Failure{
@@ -63,12 +63,13 @@ func Classify(status int, code int64, body string) *core.Failure {
 }
 
 // failure 构造一个带业务码的 Failure。
-func failure(status int, code int64, body string, kind core.FailureKind) *core.Failure {
+func failure(status, hostStatus int, code int64, body string, kind core.FailureKind) *core.Failure {
 	return &core.Failure{
-		Status: status,
-		Code:   codeText(code),
-		Msg:    core.Truncate(body, 300),
-		Kind:   kind,
+		Status:     status,
+		HostStatus: hostStatus,
+		Code:       codeText(code),
+		Msg:        core.Truncate(body, 300),
+		Kind:       kind,
 	}
 }
 

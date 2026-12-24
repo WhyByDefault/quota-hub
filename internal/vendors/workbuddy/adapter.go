@@ -276,10 +276,10 @@ func (v *adapter) checkCreditCooldown(account creditAccount) error {
 	defer v.creditMu.Unlock()
 	if remaining := time.Until(v.creditCooldown[account]); remaining > 0 {
 		return &core.Failure{
-			Kind:      core.FailureKindHardCredit,
-			Status:    http.StatusTooManyRequests,
-			Msg:       "WorkBuddy credits exhausted; credential is cooling down",
-			RetryWait: remaining,
+			Kind:       core.FailureKindHardCredit,
+			HostStatus: http.StatusTooManyRequests,
+			Msg:        "WorkBuddy credits exhausted; credential is cooling down",
+			RetryWait:  remaining,
 		}
 	}
 	delete(v.creditCooldown, account)
@@ -320,7 +320,7 @@ func (v *adapter) handleChatError(account creditAccount, native *Credential, mod
 
 	result := *failure
 	// CPA's 402 cooldown is fixed; its 429 path honors RetryAfter.
-	result.Status = http.StatusTooManyRequests
+	result.HostStatus = http.StatusTooManyRequests
 	result.RetryWait = deadline.Sub(now)
 	return &result
 }

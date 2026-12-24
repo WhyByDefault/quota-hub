@@ -23,8 +23,7 @@ const codeartsStreamErrorFrame = `{"error_code":"InferHub.4004.200","error_msg":
 	`{"error_code":"InferHub.4004.200","error_msg":"requestId: req-fixture-0001"},` +
 	`{"error_code":"InferHub.4004.200","error_msg":"traceId: trace-fixture-0001"}]}`
 
-// TestCodeArtsStreamSurfacesBusinessErrorFrame 验证流式业务错误帧被翻成 OpenAI
-// 错误帧，客户端看到的是 benefit not found，而不是「断流」。
+// TestCodeArtsStreamSurfacesBusinessErrorFrame 验证流内业务错误通过结构化失败信封送达宿主。
 func TestCodeArtsStreamSurfacesBusinessErrorFrame(t *testing.T) {
 	host := installFakeHost(t)
 	setupTestPlugin(t)
@@ -49,20 +48,17 @@ func TestCodeArtsStreamSurfacesBusinessErrorFrame(t *testing.T) {
 		StreamID: "s1",
 	})
 
-	if !waitFor(t, 3e9, func() bool { return len(host.emittedChunks()) > 0 }) {
-		t.Fatalf("业务错误帧必须下发，实际没有任何帧")
+	if !waitFor(t, 3e9, func() bool { return len(host.streamErrors()) > 0 }) {
+		t.Fatal("业务错误必须通过结构化流关闭送达宿主")
 	}
-	chunk := host.emittedChunks()[0]
-	for _, want := range []string{`"upstream_error"`, "免费福利通道缺少有效权益"} {
-		if !strings.Contains(chunk, want) {
-			t.Fatalf("错误帧缺少 %q: %s", want, chunk)
+	message := host.streamErrors()[0]
+	for _, want := range []string{`"upstream_model_blocked"`, "免费福利通道缺少有效权益", `"request_id"`} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("错误帧缺少 %q", want)
 		}
 	}
-	if strings.Contains(chunk, "fixture-0001") || strings.Contains(chunk, "benefit not found") {
-		t.Fatal("流式错误帧泄露上游原文")
-	}
-	if len(host.streamErrors()) != 0 {
-		t.Fatalf("业务错误已经以帧下发，不该再报「断流」: %v", host.streamErrors())
+	if strings.Contains(message, "fixture-0001") || strings.Contains(message, "benefit not found") || len(host.emittedChunks()) != 0 {
+		t.Fatal("流式错误泄露上游原文或被当作成功分片")
 	}
 }
 

@@ -40,13 +40,6 @@ type RetryHinter interface {
 	RetryAfter() time.Duration
 }
 
-// UpstreamDetail 由能提供调用方可见错误文案的供应商错误实现。
-// 该文案可通过流式错误帧发送，请使用脱敏摘要。
-type UpstreamDetail interface {
-	error
-	UpstreamMessage() string
-}
-
 // ToPluginError 把供应商错误翻译成宿主契约错误。已翻译的错误直接保留。
 //
 // 非分类错误按 502 可重试处理：那通常是本地问题（编解码、连接），
@@ -150,7 +143,7 @@ func SummarizeTransportError(err error) error {
 		failure.Msg = "上游请求失败"
 		return failure
 	}
-	return &Failure{Kind: FailureKindTransient, Status: http.StatusBadGateway, Msg: "上游连接失败"}
+	return &Failure{Kind: FailureKindTransient, Msg: "上游连接失败"}
 }
 
 // transportKind 把还原出的状态码映射成可处置分类。
@@ -385,15 +378,16 @@ func (k FailureKind) String() string {
 
 // Failure 是带分类的上游错误。
 //
-// Msg 保持上游原文；Code 是上游业务码的可读形式（可为空）。RetryWait /
-// ResetAt 是上游明示的等待信息，零值表示未给出。
+// Msg 可包含上游原文，仅供内部分类。Code 是上游业务码的可读形式（可为空）。
+// RetryWait / ResetAt 是上游明示的等待信息，零值表示未给出。
 type Failure struct {
-	Kind      FailureKind
-	Status    int
-	Code      string
-	Msg       string
-	RetryWait time.Duration
-	ResetAt   time.Time
+	Kind       FailureKind
+	Status     int // 上游 HTTP 状态，未知时为 0。
+	HostStatus int // 既有处置需要使用不同状态时覆盖 HTTPStatus。
+	Code       string
+	Msg        string
+	RetryWait  time.Duration
+	ResetAt    time.Time
 
 	// RetryableOverride 允许供应商覆盖通用的可重试判定（nil 表示按 FailureKind 推导）。
 	RetryableOverride *bool
@@ -430,6 +424,9 @@ func (e *Failure) HTTPStatus() int {
 	// 状态码会让宿主错过冷却分支，被封账号于是每轮都被重新选中。
 	// 只对 account_fault 强制 403：session_dead 的原始状态码另有语义
 	// （zcode 的 403 要保留，宿主据此走软冷却而非刷新凭证）。
+	if e.HostStatus != 0 {
+		return e.HostStatus
+	}
 	if e.Kind == FailureKindAccountFault {
 		return http.StatusForbidden
 	}
@@ -478,14 +475,6 @@ func (e *Failure) Retryable() bool {
 
 // UpstreamKind 返回错误分类标识。
 func (e *Failure) UpstreamKind() string { return e.Kind.String() }
-
-// UpstreamMessage 返回供应商提供的对外错误文案（实现 core.UpstreamDetail）。
-func (e *Failure) UpstreamMessage() string {
-	if e == nil {
-		return ""
-	}
-	return e.Msg
-}
 
 // Bool 返回 bool 指针（构造 RetryableOverride 用）。
 func Bool(value bool) *bool { return &value }

@@ -142,6 +142,43 @@ curl http://localhost:8317/v1/messages \
   -d '{"model":"qodercn-GLM-5.3-Flash","max_tokens":1024,"messages":[{"role":"user","content":"你好！"}]}'
 ```
 
+#### 上游对话错误与排障编号
+
+OpenAI 兼容对话仍使用原有的 HTTP 错误响应和 SSE 终止错误。来自上游的失败在 `error.message` 中给出简短建议和排障编号。支持结构化错误的宿主同时返回 `error.code`、`error.action` 和 `error.request_id`。客户端可继续读取 `error.message`，并忽略未知字段。若宿主切换到其他渠道并成功完成请求，之前失败的尝试仍可在管理端查询。
+
+| `action` | 处理建议 |
+| --- | --- |
+| `reauthenticate` | 请管理员检查上游凭证，必要时重新登录。 |
+| `disable_model` | 请管理员检查模型权限或额度，确认不可用后可停用该模型。 |
+| `wait_cooldown` | 等待冷却后再试。若收到 `Retry-After`，按该提示退避。 |
+| `quota_exhausted` | 检查额度或权益，也可切换模型。 |
+| `check_request` | 检查模型、参数或输入内容。通用 HTTP 400 使用此动作。 |
+| `retry_later` | 稍后重试或将排障编号交给管理员。 |
+
+`GET /v0/management/plugins/freetier/upstream-errors` 使用 CPA 管理鉴权，返回 `Cache-Control: no-store`。可用 `?request_id=<排障编号>` 精确查询，编号为 32 位小写十六进制。格式无效返回 HTTP 400。无匹配记录时返回 `records: []`。诊断保留本进程最近 256 次失败尝试，按记录写入顺序从新到旧返回，进程重启后清空。
+
+```json
+{
+  "schema_version": 1,
+  "records": [{
+    "request_id": "8af0c8b1329d4196ae83f37c43de9e01",
+    "occurred_at": "2026-12-24T12:00:00Z",
+    "vendor_id": "traecn",
+    "channel_id": "9c13443eac0240046a98c11030b57be342db35618c3a35f33a192219bcebdc408",
+    "category": "rate_limit",
+    "upstream_status": 200,
+    "upstream_code": "4011",
+    "summary": "上游限制了请求频率，请等待冷却后再试。",
+    "action": "wait_cooldown",
+    "health": "unavailable"
+  }]
+}
+```
+
+`upstream_status` 是观测到的上游 HTTP 状态，可与宿主用于重试和冷却的状态不同。已知的业务码用字符串表示，缺失或无法安全确认时用 `null`。无法确认上游 HTTP 状态时也用 `null`。`channel_id` 与同一凭证的 `summary.accounts[].account_id` 使用同一派生规则，缺少可用标识时为空字符串。`health` 来自查询时的 CPA 凭证状态，可取 `active`、`unavailable`、`disabled`、`error`、`unknown`。查询只读宿主快照，不向上游发请求。客户端应忽略新增字段和未知枚举值。
+
+成员只收到自身请求的安全错误。管理员可用 `request_id` 关联插件日志与记录。诊断和插件错误日志只使用固定摘要与已知分类。CPA 的原始请求日志由宿主的 `request-log` 设置控制。
+
 ### 3. 模型别名与跨供应商路由
 
 在控制台「模型」表格中点击 **「模型 ID」** 列的名称或 `✎` 图标即可设置对外模型别名。将不同供应商的模型设为同一别名（例如 `ds-v4.1-flash`），宿主会将这些模型合并到同一个池。

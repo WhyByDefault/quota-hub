@@ -204,7 +204,7 @@ func TestExecutorStreamReportsUpstreamError(t *testing.T) {
 	if !waitFor(t, 3e9, func() bool { return len(host.streamErrors()) > 0 }) {
 		t.Fatal("upstream 429 must surface as a stream failure")
 	}
-	if message := host.streamErrors()[0]; !strings.Contains(message, "上游请求受限") || strings.Contains(message, "rate-limiting") {
+	if message := host.streamErrors()[0]; !strings.Contains(message, "请等待冷却后再试") || strings.Contains(message, "rate-limiting") {
 		t.Fatal("发送给宿主的流式错误必须使用限流摘要")
 	}
 }

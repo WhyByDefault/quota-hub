@@ -2,7 +2,7 @@ package admin
 
 import (
 	"crypto/sha256"
-	"fmt"
+	"encoding/hex"
 	"net/http"
 	"sort"
 	"strings"
@@ -63,6 +63,14 @@ func (s *Service) buildSummary(req pluginapi.ManagementRequest) summaryPayload {
 	return aggregateSummary(accounts, current.QuotaHistory, s.aliasStats.snapshot(), today, time.Now())
 }
 
+func opaqueAccountID(key string) string {
+	if key == "" {
+		return ""
+	}
+	digest := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(digest[:])
+}
+
 func aggregateSummary(accounts []accountSummary, history state.QuotaHistory, aliases []summaryAlias, today string, now time.Time) summaryPayload {
 	out := summaryPayload{
 		SchemaVersion: 1,
@@ -77,7 +85,7 @@ func aggregateSummary(accounts []accountSummary, history state.QuotaHistory, ali
 			continue
 		}
 		// 文件名可能含昵称或密钥片段；只给客户端用于关联的派生 ID。
-		id := fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
+		id := opaqueAccountID(key)
 		row := summaryAccount{AccountID: id, VendorID: account.VendorID, Enabled: !account.Disabled, Health: "unknown"}
 		switch strings.ToLower(strings.TrimSpace(account.Status)) {
 		case "active":

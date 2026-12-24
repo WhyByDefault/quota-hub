@@ -84,7 +84,7 @@ func (a *App) memberForRequest(scope string, headers http.Header) (core.Member, 
 	return member, known || sent
 }
 
-func memberExecutionDenied() error {
+func memberExecutionDenied() *core.PluginError {
 	return core.NewPluginError("permission_error", "Member model access unavailable", http.StatusForbidden)
 }
 

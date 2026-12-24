@@ -45,9 +45,8 @@ var (
 
 // Classify 把一次上游失败翻译成共享的上游错误。
 //
-// status 传 0 表示「HTTP 层没有错误信号」（流内业务错误、正文错误文本）。
-// 此时分类完全由正文决定，且必须把 Status 归零——否则 Failure.HTTPStatus
-// 会原样透传 200，宿主会把一次明确的余额耗尽当成成功。
+// status 传 0 表示流内业务错误等场景没有传入上游 HTTP 状态。
+// 上游状态用于诊断，宿主处置状态可按正文分类推导。
 func Classify(status int, body string) *core.Failure {
 	lower := strings.ToLower(body)
 	kind := core.FailureKindTransient
@@ -62,18 +61,17 @@ func Classify(status int, body string) *core.Failure {
 		kind = core.FailureKindRateLimit
 	}
 
-	// 状态码与分类不一致时以分类为准（例如 400 正文写着 token expired：
-	// 宿主需要的是 401 才能停用坏账号）。只有分类沿用了状态码推导时才透传。
-	passthrough := status >= http.StatusBadRequest && kind == core.ClassifyStatus(status)
-	if !passthrough {
-		status = 0
+	failure := &core.Failure{
+		Kind: kind,
+		Code: upstreamCode(body),
+		Msg:  core.Truncate(body, 300),
 	}
-	return &core.Failure{
-		Kind:   kind,
-		Status: status,
-		Code:   upstreamCode(body),
-		Msg:    core.Truncate(body, 300),
+	// 正文重分类时先按类别推导宿主状态，例如认证拒绝应按 401 处置。
+	if status >= http.StatusBadRequest && kind != core.ClassifyStatus(status) {
+		failure.HostStatus = failure.HTTPStatus()
 	}
+	failure.Status = status
+	return failure
 }
 
 // upstreamCode 从正文里取上游业务码。

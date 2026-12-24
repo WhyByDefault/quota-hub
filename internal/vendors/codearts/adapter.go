@@ -271,7 +271,7 @@ func (v *adapter) Execute(ctx context.Context, cred *core.Credential, req *core.
 		Benefit:    !v.creditEnabled.Load(),
 	})
 	if errChat != nil {
-		return nil, core.ToPluginError(errChat)
+		return nil, errChat
 	}
 	return &pluginapi.ExecutorResponse{
 		Payload: payload,
@@ -292,7 +292,7 @@ func (v *adapter) ExecuteStream(ctx context.Context, cred *core.Credential, req 
 		Benefit:    !v.creditEnabled.Load(),
 	})
 	if errStream != nil {
-		return core.ToPluginError(errStream)
+		return errStream
 	}
 	defer func() { _ = resp.Body.Close() }()
 	return ForwardStream(resp.Body, sink.Emit)

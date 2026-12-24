@@ -9,12 +9,15 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from members_http import CHAT_PATH, HOST_PORT, NATIVE_KEY, Upstream, http_request, running_host
+from members_http import (
+    ADMIN_KEY, CHAT_PATH, HOST_PORT, NATIVE_KEY, UPSTREAM_ERRORS_PATH,
+    Upstream, http_request, running_host,
+)
 
 
 POOL = "fixture-pool"
 HOST = "trae-api-cn.mchost.guru"
-ERROR = 'event: error\ndata: {"code":4011,"message":"private-fixture"}\n\n'
+ERROR_DETAIL = "synthetic-private-trae-detail"
 
 
 class TraeHandler(BaseHTTPRequestHandler):
@@ -49,7 +52,8 @@ class TraeHandler(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 if not self.server.release_error.wait(timeout=10):
                     return
-            self.wfile.write(ERROR.encode())
+            failure = json.dumps({"code": self.server.business_code, "message": ERROR_DETAIL})
+            self.wfile.write(f"event: error\ndata: {failure}\n\n".encode())
         else:
             self.send_error(404)
 
@@ -83,6 +87,10 @@ config-version: 8
 server:
   host: "127.0.0.1"
   port: {HOST_PORT}
+management:
+  allow-remote: false
+  secret-key: "{ADMIN_KEY}"
+  disable-control-panel: true
 access:
   api-keys: ["{NATIVE_KEY}"]
 requests:
@@ -138,19 +146,35 @@ def chat(stream, release_error=None):
         conn.close()
 
 
-def verify(trae, healthy, stream, partial=False):
+def verify(trae, healthy, stream, partial=False, business_code=4011):
     prepare_fixture(healthy.server_port)
     trae.calls = 0
     trae.partial = partial
+    trae.business_code = business_code
     trae.release_error.clear()
     with running_host((POOL,)):
         before = healthy.chat_count()
         status, body = chat(stream, trae.release_error if partial else None)
         assert status == 200 and trae.calls == 1, f"首次调用 HTTP {status}，Trae 调用 {trae.calls} 次"
-        assert b"private-fixture" not in body, "下游收到上游错误原文"
+        assert ERROR_DETAIL.encode() not in body, "下游收到上游错误原文"
         healthy_reply = b"fixture-finish" if stream else b"fixture-ok"
         if partial:
-            assert body.count(b"fixture-partial") == 1 and "Trae 请求已被限流".encode() in body, "已开始的流未下发 Trae 限流错误"
+            assert body.count(b"fixture-partial") == 1
+            terminal = next(json.loads(line[6:])["error"] for line in body.splitlines()
+                            if line.startswith(b'data: {"error":'))
+            expected_code, expected_action = {
+                4011: ("upstream_rate_limit", "wait_cooldown"),
+                1005: ("upstream_hard_credit", "quota_exhausted"),
+            }[business_code]
+            assert terminal["code"] == expected_code and terminal["action"] == expected_action
+            assert "upstream_code" not in terminal and "channel_id" not in terminal
+            path = UPSTREAM_ERRORS_PATH + "?request_id=" + terminal["request_id"]
+            managed, _, raw = http_request("GET", path, ADMIN_KEY)
+            assert managed == 200 and ERROR_DETAIL.encode() not in raw
+            records = json.loads(raw)["records"]
+            assert len(records) == 1 and records[0]["upstream_status"] == 200
+            assert records[0]["upstream_code"] == str(business_code)
+            assert records[0]["action"] == expected_action
             assert healthy.chat_count() == before, "已开始的流切换到了健康渠道"
         else:
             assert healthy_reply in body, "首帧前限流未切换渠道"
@@ -159,7 +183,7 @@ def verify(trae, healthy, stream, partial=False):
         status, body = chat(stream)
         assert status == 200 and healthy_reply in body and healthy.chat_count() == before + 1, "冷却期间未选中健康渠道"
         assert trae.calls == 1, "冷却期间再次调用了限流账号"
-    print(f"Trae SSE 4011 混池回归通过（流式={stream}，首帧后={partial}）")
+    print(f"Trae SSE {business_code} 混池回归通过（流式={stream}，首帧后={partial}）")
 
 
 if __name__ == "__main__":
@@ -170,3 +194,4 @@ if __name__ == "__main__":
         verify(trae, healthy, stream=False)
         verify(trae, healthy, stream=True)
         verify(trae, healthy, stream=True, partial=True)
+        verify(trae, healthy, stream=True, partial=True, business_code=1005)
