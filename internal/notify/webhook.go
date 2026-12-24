@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"freetier2api-plugin/internal/logger"
@@ -58,21 +57,20 @@ func (s *WebhookSender) Send(ctx context.Context, msg Message) error {
 	}
 	req, errNew := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.WebhookURL, bytes.NewReader(raw))
 	if errNew != nil {
-		return fmt.Errorf("build webhook request: %s", Scrub(errNew.Error(), s.cfg.WebhookURL))
+		return fmt.Errorf("invalid webhook URL")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, errDo := s.client.Do(req)
 	if errDo != nil {
-		return fmt.Errorf("webhook request failed: %s", Scrub(errDo.Error(), s.cfg.WebhookURL, s.cfg.SMTPPassword))
+		return fmt.Errorf("webhook request failed (%T)", errDo)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("webhook returned HTTP %d: %s",
-			resp.StatusCode, Scrub(Truncate(strings.TrimSpace(string(body)), 200), s.cfg.WebhookURL))
+		return fmt.Errorf("webhook returned HTTP %d", resp.StatusCode)
 	}
 	if errBiz := webhookBusinessError(kind, body); errBiz != nil {
-		return fmt.Errorf("webhook rejected message: %s", Scrub(errBiz.Error(), s.cfg.WebhookURL))
+		return fmt.Errorf("webhook rejected message: %w", errBiz)
 	}
 	logger.Debug("通知：Webhook 已发送（类型=%s，字节=%d）", kind, len(raw))
 	return nil
@@ -88,13 +86,10 @@ func webhookBusinessError(kind string, body []byte) error {
 		return nil
 	}
 	var envelope struct {
-		Code        *int   `json:"code"`
-		StatusCode  *int   `json:"status_code"`
-		ErrCode     *int   `json:"errcode"`
-		Msg         string `json:"msg"`
-		ErrMsg      string `json:"errmsg"`
-		Description string `json:"description"`
-		OK          *bool  `json:"ok"`
+		Code       *int  `json:"code"`
+		StatusCode *int  `json:"status_code"`
+		ErrCode    *int  `json:"errcode"`
+		OK         *bool `json:"ok"`
 	}
 	if errUnmarshal := json.Unmarshal(trimmed, &envelope); errUnmarshal != nil {
 		return nil
@@ -103,27 +98,23 @@ func webhookBusinessError(kind string, body []byte) error {
 	case TypeFeishu:
 		// 飞书成功响应：{"code":0,"msg":"success"} 或 {"StatusCode":0}
 		if envelope.Code != nil && *envelope.Code != 0 {
-			return fmt.Errorf("feishu code=%d msg=%s", *envelope.Code, envelope.Msg)
+			return fmt.Errorf("feishu code=%d", *envelope.Code)
 		}
 		if envelope.StatusCode != nil && *envelope.StatusCode != 0 {
-			return fmt.Errorf("feishu status_code=%d msg=%s", *envelope.StatusCode, envelope.Msg)
+			return fmt.Errorf("feishu status_code=%d", *envelope.StatusCode)
 		}
 	case TypeWeCom:
 		// 企业微信成功响应：{"errcode":0,"errmsg":"ok"}；旧版/兼容网关也可能
 		// 返回 code 字段，两种都识别。
 		if envelope.ErrCode != nil && *envelope.ErrCode != 0 {
-			return fmt.Errorf("wecom errcode=%d errmsg=%s", *envelope.ErrCode, envelope.ErrMsg)
+			return fmt.Errorf("wecom errcode=%d", *envelope.ErrCode)
 		}
 		if envelope.Code != nil && *envelope.Code != 0 {
-			return fmt.Errorf("wecom code=%d msg=%s", *envelope.Code, envelope.Msg)
+			return fmt.Errorf("wecom code=%d", *envelope.Code)
 		}
 	default:
 		if envelope.OK != nil && !*envelope.OK {
-			reason := envelope.Description
-			if reason == "" {
-				reason = envelope.Msg
-			}
-			return fmt.Errorf("webhook ok=false: %s", reason)
+			return fmt.Errorf("webhook ok=false")
 		}
 	}
 	return nil

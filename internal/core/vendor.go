@@ -98,6 +98,8 @@ type ExecuteRequest struct {
 	ClientIP string
 	// Stream 报告是否流式。
 	Stream bool
+	// HealthCheck 表示管理员触发的受限自检，可验证供应商旧额度冷却是否已经恢复。
+	HealthCheck bool
 }
 
 // StreamSink 是插件向宿主投递流式分片的出口（由根层实现）。

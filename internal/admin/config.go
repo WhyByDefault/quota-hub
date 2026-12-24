@@ -27,6 +27,8 @@ type PluginConfig struct {
 	CostPriorityRouting bool
 	// ImageAwareRouting 只把图片请求交给确认支持图片的渠道。
 	ImageAwareRouting bool
+	// HealthMaxCooldownMinutes 限制插件对上游暂时性故障的退避时长。
+	HealthMaxCooldownMinutes int
 	// MembersEnabled 由部署者显式开启托管成员凭证。
 	MembersEnabled bool
 	// StateDir 是插件状态目录（机器盐、模型缓存、任务记录、日志）。
@@ -103,11 +105,12 @@ var listValuedConfigKeys = map[string]bool{
 // Default 返回内置默认配置（不含供应商默认值）。
 func DefaultPluginConfig() PluginConfig {
 	return PluginConfig{
-		EnabledRealms:       SplitList(DefaultRealmList),
-		StateDir:            DefaultStateDir(),
-		LogLevel:            DefaultLogLevel,
-		CostPriorityRouting: true,
-		ImageAwareRouting:   true,
+		EnabledRealms:            SplitList(DefaultRealmList),
+		StateDir:                 DefaultStateDir(),
+		LogLevel:                 DefaultLogLevel,
+		CostPriorityRouting:      true,
+		ImageAwareRouting:        true,
+		HealthMaxCooldownMinutes: 360,
 		// 宿主日志镜像默认开启：面板日志页只读宿主 main.log，
 		// 不开这个开关插件日志在面板里完全不可见。
 		LogToHost:     true,
@@ -192,6 +195,12 @@ func applyConfigLine(cfg *PluginConfig, key, value string) error {
 		cfg.CostPriorityRouting = ParseBool(value, cfg.CostPriorityRouting)
 	case "image_aware_routing":
 		cfg.ImageAwareRouting = ParseBool(value, cfg.ImageAwareRouting)
+	case "health_max_cooldown_minutes":
+		minutes, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || minutes < 1 || minutes > 10080 {
+			return fmt.Errorf("health_max_cooldown_minutes must be between 1 and 10080")
+		}
+		cfg.HealthMaxCooldownMinutes = minutes
 	case "members_enabled":
 		cfg.MembersEnabled = ParseBool(value, cfg.MembersEnabled)
 	case "state_dir":

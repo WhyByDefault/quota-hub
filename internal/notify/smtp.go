@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"mime"
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"time"
@@ -64,7 +66,7 @@ func (s *SMTPSender) Send(ctx context.Context, msg Message) error {
 	}
 	recipients, errRecipients := ParseRecipients(s.cfg.SMTPTo)
 	if errRecipients != nil {
-		return fmt.Errorf("smtp recipients: %w", errRecipients)
+		return fmt.Errorf("smtp recipients are invalid")
 	}
 	from := s.cfg.SMTPFrom
 	if strings.TrimSpace(from) == "" {
@@ -80,7 +82,7 @@ func (s *SMTPSender) Send(ctx context.Context, msg Message) error {
 	address := net.JoinHostPort(s.cfg.SMTPHost, strconv.Itoa(s.cfg.SMTPPort))
 	conn, errDial := s.dial(ctx, "tcp", address, s.cfg.SMTPTLS == TLSImplicit)
 	if errDial != nil {
-		return fmt.Errorf("smtp connect %s: %s", address, Scrub(errDial.Error(), s.cfg.SMTPPassword))
+		return smtpFailure("connect", errDial)
 	}
 	defer func() { _ = conn.Close() }()
 	if deadline, okDeadline := ctx.Deadline(); okDeadline {
@@ -92,7 +94,7 @@ func (s *SMTPSender) Send(ctx context.Context, msg Message) error {
 	// *net.TCPConn 都满足。
 	client, errClient := smtp.NewClient(conn, s.cfg.SMTPHost)
 	if errClient != nil {
-		return fmt.Errorf("smtp handshake: %s", Scrub(errClient.Error(), s.cfg.SMTPPassword))
+		return smtpFailure("handshake", errClient)
 	}
 	defer func() { _ = client.Close() }()
 
@@ -101,39 +103,49 @@ func (s *SMTPSender) Send(ctx context.Context, msg Message) error {
 			return fmt.Errorf("smtp server does not support STARTTLS (set notify_smtp_tls: ssl or none)")
 		}
 		if errStart := client.StartTLS(&tls.Config{ServerName: s.cfg.SMTPHost}); errStart != nil {
-			return fmt.Errorf("smtp STARTTLS failed: %s", Scrub(errStart.Error(), s.cfg.SMTPPassword))
+			return smtpFailure("STARTTLS", errStart)
 		}
 	}
 	if strings.TrimSpace(s.cfg.SMTPUsername) != "" {
 		auth := smtp.PlainAuth("", s.cfg.SMTPUsername, s.cfg.SMTPPassword, s.cfg.SMTPHost)
 		if errAuth := client.Auth(auth); errAuth != nil {
-			return fmt.Errorf("smtp auth failed: %s", Scrub(errAuth.Error(), s.cfg.SMTPPassword))
+			return smtpFailure("auth", errAuth)
 		}
 	}
 	if errMail := client.Mail(from); errMail != nil {
-		return fmt.Errorf("smtp MAIL FROM failed: %s", Scrub(errMail.Error(), s.cfg.SMTPPassword))
+		return smtpFailure("MAIL FROM", errMail)
 	}
 	for _, recipient := range recipients {
 		if errRcpt := client.Rcpt(recipient); errRcpt != nil {
-			return fmt.Errorf("smtp RCPT TO failed: %s", Scrub(errRcpt.Error(), s.cfg.SMTPPassword))
+			return smtpFailure("RCPT TO", errRcpt)
 		}
 	}
 	writer, errData := client.Data()
 	if errData != nil {
-		return fmt.Errorf("smtp DATA failed: %s", Scrub(errData.Error(), s.cfg.SMTPPassword))
+		return smtpFailure("DATA", errData)
 	}
 	if _, errWrite := writer.Write(raw); errWrite != nil {
 		_ = writer.Close()
-		return fmt.Errorf("smtp write failed: %s", Scrub(errWrite.Error(), s.cfg.SMTPPassword))
+		return smtpFailure("write", errWrite)
 	}
 	if errClose := writer.Close(); errClose != nil {
-		return fmt.Errorf("smtp finish failed: %s", Scrub(errClose.Error(), s.cfg.SMTPPassword))
+		return smtpFailure("finish", errClose)
 	}
 	if errQuit := client.Quit(); errQuit != nil {
-		return fmt.Errorf("smtp quit failed: %s", Scrub(errQuit.Error(), s.cfg.SMTPPassword))
+		// 邮件正文已由服务器确认，退出失败不能触发重复投递。
+		logger.Debug("通知：SMTP 退出失败（%T）", errQuit)
 	}
 	logger.Debug("通知：邮件已发送（收件人=%d，字节=%d）", len(recipients), len(raw))
 	return nil
+}
+
+// SMTP 服务端可在拒绝文案里回显地址或凭证，只保留协议状态与阶段。
+func smtpFailure(phase string, err error) error {
+	var response *textproto.Error
+	if errors.As(err, &response) && response.Code >= 100 && response.Code <= 599 {
+		return fmt.Errorf("smtp %s failed (status %d)", phase, response.Code)
+	}
+	return fmt.Errorf("smtp %s failed (%T)", phase, err)
 }
 
 // buildMailMessage 组装纯文本 MIME 邮件（主题按 RFC 2047 编码）。

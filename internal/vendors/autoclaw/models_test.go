@@ -21,6 +21,29 @@ import (
 	"freetier2api-plugin/internal/hostbridge/hostbridgetest"
 )
 
+func TestFetchBalanceRequiresAnObservedBalance(t *testing.T) {
+	hostbridgetest.UseLoopbackHost(t)
+	for _, tc := range []struct {
+		body string
+		want float64
+		fail bool
+	}{
+		{`{"code":0,"data":{}}`, 0, true},
+		{`{"code":0,"data":{"total_balance":null}}`, 0, true},
+		{`{"code":0,"data":{"total_balance":0}}`, 0, false},
+		{`{"code":0,"data":{"total_balance":"0.25"}}`, 0.25, false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		balance, err := FetchBalance(context.Background(), server.URL, "offline-fixture")
+		server.Close()
+		if (err != nil) != tc.fail || (!tc.fail && (balance == nil || balance.TotalBalance != tc.want)) {
+			t.Fatalf("余额响应 %s → %v，%v", tc.body, balance, err)
+		}
+	}
+}
+
 // modelConfigTopLevelFixture 是上游实测响应的结构（数值按真实值）。
 const modelConfigTopLevelFixture = `{"models":[
  {"id":"zai_auto","name":"Auto","reasoning":true,"input":["image","text"],

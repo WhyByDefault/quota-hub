@@ -299,7 +299,7 @@ func FetchBalance(ctx context.Context, baseURL string, token string) (*WalletBal
 		Code *int64 `json:"code"`
 		Msg  string `json:"msg"`
 		Data struct {
-			TotalBalance any `json:"total_balance"`
+			TotalBalance json.Number `json:"total_balance"`
 		} `json:"data"`
 	}
 	if errUnmarshal := json.Unmarshal(raw, &envelope); errUnmarshal != nil {
@@ -308,7 +308,11 @@ func FetchBalance(ctx context.Context, baseURL string, token string) (*WalletBal
 	if envelope.Code != nil && *envelope.Code != 0 {
 		return nil, Classify(resp.StatusCode, *envelope.Code, envelope.Msg)
 	}
-	return &WalletBalance{TotalBalance: float64(core.IntFromAny(envelope.Data.TotalBalance))}, nil
+	total, errNumber := envelope.Data.TotalBalance.Float64()
+	if errNumber != nil {
+		return nil, &core.Failure{Kind: core.FailureKindTransient, Status: resp.StatusCode, Msg: "wallets: missing or invalid total balance"}
+	}
+	return &WalletBalance{TotalBalance: total}, nil
 }
 
 // int64Value 返回第一个非 nil 的 int64 指针值（全 nil 时 0）。

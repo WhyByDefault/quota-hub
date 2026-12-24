@@ -16,6 +16,7 @@ ADMIN_KEY = "offline-admin-fixture"
 NATIVE_KEY = "offline-native-fixture"
 MEMBERS_PATH = "/v0/management/plugins/freetier/members"
 UPSTREAM_ERRORS_PATH = "/v0/management/plugins/freetier/upstream-errors"
+HEALTH_PATH = "/v0/management/plugins/freetier/health"
 PRIVATE_ERROR_TEXT = "synthetic-private-upstream-detail"
 CHAT_PATH = "/v1/chat/completions"
 UPSTREAM_PREFIX = "/autoclaw-proxy/proxy/"
@@ -34,6 +35,7 @@ class Upstream(ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), UpstreamHandler)
         self.calls = 0
+        self.balance_calls = 0
         self.last_request = None
         self.lock = threading.Lock()
         self.stream_started = threading.Event()
@@ -63,6 +65,11 @@ class UpstreamHandler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
+        if self.path == "/agent-assetmgr/api/v2/wallets?biz_app_id=autoclaw":
+            with self.server.lock:
+                self.server.balance_calls += 1
+            self.send_json({"code": 0, "data": {"total_balance": 100}})
+            return
         if self.path == "/cline/ai/cline/recommended-models":
             self.send_json({"free": [{"id": model, "name": "Fixture", "maxOutputTokens": 1024}
                                      for model in (CLINE_OFFICIAL, "fixture/other-model")]})
@@ -491,9 +498,15 @@ def verify_guidance_ignores_upstream_redirects(upstream):
 def verify_upstream_errors(upstream):
     for upstream_status, code, action in (
         (400, "upstream_client", "check_request"),
-        (401, "upstream_credential", "reauthenticate"),
         (429, "upstream_soft_rate", "wait_cooldown"),
+        (401, "upstream_credential", "reauthenticate"),
     ):
+        # 三种失败独立验证。冷却和人工恢复状态会跨 CPA 重启保留。
+        state_path = Path("state/state.json")
+        if state_path.exists():
+            fixture = json.loads(state_path.read_bytes())
+            fixture.pop("channel_health", None)
+            state_path.write_text(json.dumps(fixture), encoding="utf-8")
         with running_host():
             invited = management("错误诊断成员", "POST", 201, body={
                 "display_name": f"error-fixture-{upstream_status}", "allowed_models": [MODEL],
@@ -530,12 +543,61 @@ def verify_upstream_errors(upstream):
                 account["account_id"] == record["channel_id"] for account in json.loads(summary)["accounts"]
             ), "诊断渠道标识未能关联账号汇总"
             assert PRIVATE_ERROR_TEXT.encode() not in raw and b"autoclawcn-test" not in raw
+            status, cache, raw = http_request("GET", HEALTH_PATH, ADMIN_KEY)
+            assert status == 200 and cache == "no-store"
+            health = json.loads(raw)
+            assert health["schema_version"] == 1
+            account_id = record["channel_id"]
+            account = next(row for row in health["accounts"] if row["account_id"] == account_id)
+            assert PRIVATE_ERROR_TEXT.encode() not in raw and key.encode() not in raw
+            assert b"offline-upstream-fixture" not in raw and b"autoclawcn-test" not in raw
+            if upstream_status == 429:
+                assert account["status"] == "cooling_down" and account["cooldown_stage"] == 1
+                assert account["next_probe_at"].endswith("Z") and account["last_error"]["upstream_code"] is None
+            elif upstream_status == 401:
+                assert account["status"] == "manual_required" and account["manual_reason"] == "reauthenticate"
             logs = Path("host.log").read_bytes()
             assert b"request_id=" + request_id.encode() in logs
             for log in (Path("host.log"), *Path("logs").glob("*.log")):
                 contents = log.read_bytes()
                 assert PRIVATE_ERROR_TEXT.encode() not in contents and b"synthetic-private-code" not in contents
     print("PASS: 上游 HTTP 400、401、429 的成员响应、管理诊断、关联日志和权限隔离", flush=True)
+    return account_id
+
+
+def verify_health_recheck(upstream, account_id):
+    with running_host():
+        key = management("健康诊断成员", "POST", 201, body={"display_name": "health-fixture"})["api_key"]
+        for unauthorized in (None, key, NATIVE_KEY):
+            assert http_request("GET", HEALTH_PATH, unauthorized)[0] == 401
+            assert http_request("POST", HEALTH_PATH + "/recheck", unauthorized, {"account_id": account_id})[0] == 401
+            assert http_request("GET", HEALTH_PATH, ADMIN_KEY)[0] == 200
+        before = upstream.chat_count()
+        status, _, response = chat(NATIVE_KEY)
+        assert status == 503 and b"channel_unavailable" in response and upstream.chat_count() == before
+        quota_before = upstream.balance_calls
+        upstream.release_stream.set()
+        try:
+            status, cache, _ = http_request("POST", HEALTH_PATH + "/recheck", ADMIN_KEY, {"account_id": account_id})
+            assert status == 202 and cache == "no-store"
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                status, _, raw = http_request("GET", HEALTH_PATH, ADMIN_KEY)
+                assert status == 200
+                account = next(row for row in json.loads(raw)["accounts"] if row["account_id"] == account_id)
+                if account["last_self_check"] and account["status"] != "checking":
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("CPA 管理自检未完成")
+            assert account["last_self_check"]["result"] == "passed"
+            assert account["last_self_check"]["host_cooldown_reset"] == "cleared"
+            assert upstream.balance_calls == quota_before + 1 and upstream.chat_count() == before + 1
+            status, _, response = chat(NATIVE_KEY)
+            assert status == 200 and b"fixture-ok" in response
+        finally:
+            upstream.release_stream.clear()
+    print("PASS: 渠道健康鉴权、重启保留硬故障、无备选摘除和人工自检恢复", flush=True)
 
 
 if __name__ == "__main__":
@@ -548,7 +610,8 @@ if __name__ == "__main__":
             verify_connect(upstream)
             verify_model_boundary(upstream)
             verify_guidance_ignores_upstream_redirects(upstream)
-            verify_upstream_errors(upstream)
+            account_id = verify_upstream_errors(upstream)
+            verify_health_recheck(upstream, account_id)
         finally:
             upstream.shutdown()
             thread.join()

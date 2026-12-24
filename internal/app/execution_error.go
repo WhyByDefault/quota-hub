@@ -11,15 +11,22 @@ import (
 )
 
 // executionError 统一非流式失败、建流失败与已开始的流式失败。
-func (a *App) executionError(prepared preparedExecution, err error) *core.PluginError {
+func (a *App) executionError(prepared preparedExecution, attempt healthAttempt, ctx context.Context, err error) *core.PluginError {
 	var local *core.PluginError
 	if errors.As(err, &local) && local != nil && local.Code == "permission_error" && local.HTTPStatus == http.StatusForbidden {
+		a.finishHealthAttempt(attempt, core.ExecutionDiagnostic{}, nil, true)
 		return memberExecutionDenied()
 	}
 	if errors.Is(err, context.Canceled) {
+		a.finishHealthAttempt(attempt, core.ExecutionDiagnostic{}, nil, true)
 		return core.ToPluginError(err).(*core.PluginError)
 	}
 	diagnostic, failure := core.DiagnoseExecutionError(err)
+	health := healthDiagnosticFallback(diagnostic, err)
+	a.finishHealthAttempt(attempt, health, failure, canceledHealthAttempt(ctx, err))
+	if _, reason, cooling := healthFailure(health); reason != "" || cooling {
+		failure.Retryable = true
+	}
 	requestID := a.admin.RecordUpstreamError(prepared.vendor.ID(), prepared.credential.FileIDValue(), prepared.rpc.AuthID, a.now(), diagnostic)
 
 	errorType := "invalid_request_error"

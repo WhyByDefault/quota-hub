@@ -367,7 +367,11 @@ func (s *Service) queryQuota(ctx context.Context, job quotaJob) (*pluginapi.Quot
 	if !okQuota {
 		return nil, core.QuotaUnsupported(job.vendor)
 	}
-	return core.QueryWithRetry(ctx,
+	var observe func(*pluginapi.QuotaFetchResponse, error)
+	if health, ok := s.deps.(AuthorizationHealth); ok {
+		observe = health.ObserveAccountHealth(job.vendor, job.credential, job.entry.ID)
+	}
+	response, err := core.QueryWithRetry(ctx,
 		func(credential *core.Credential) (*pluginapi.QuotaFetchResponse, error) {
 			return quotaProvider.Quota(ctx, credential)
 		},
@@ -376,6 +380,10 @@ func (s *Service) queryQuota(ctx context.Context, job quotaJob) (*pluginapi.Quot
 			return s.refreshedCredential(ctx, "", job.entry, job.vendor)
 		},
 	)
+	if observe != nil {
+		observe(response, err)
+	}
+	return response, err
 }
 
 // refreshedCredential 在额度查询遇到 401 时保活刷新一次凭证。

@@ -70,6 +70,18 @@ func (s *Service) effectiveNotifyConfig() notify.Config {
 // NotifyConfig 返回生效的通知配置（供管理端读取/合并时保持同一份逻辑）。
 func (s *Service) NotifyConfig() notify.Config { return s.effectiveNotifyConfig() }
 
+// NotifyHealthTransition 投递已由健康状态机去重的事件。全部通道最终失败时，
+// 状态变化仍然成立，同一次故障不会因后续流量再次触发发送。
+func (s *Service) NotifyHealthTransition(title, id, reason string) {
+	cfg := s.effectiveNotifyConfig()
+	if !cfg.Alerts || !cfg.Configured() {
+		return
+	}
+	s.dispatchNotify(cfg, notify.Message{
+		Kind: notify.KindAlert, Title: title, Body: id + "\n" + reason,
+	}, nil)
+}
+
 // notifyAllowedAt 判断去重键的最近发送时刻在窗口内是否仍阻止发送。
 //
 // window <= 0 表示「同一键只发一次」（靠键本身带日期/状态区分）。
@@ -405,7 +417,11 @@ func (s *Service) quotaBrief(ctx context.Context, account *accountContext) strin
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
+	observe := s.accountObservation(account)
 	response, errQuery := provider.Quota(queryCtx, account.credential)
+	if observe != nil {
+		observe(response, errQuery)
+	}
 	if errQuery != nil || response == nil {
 		return ""
 	}

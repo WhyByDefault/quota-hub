@@ -159,6 +159,26 @@ OpenAI-compatible chat uses the existing HTTP error responses and terminal SSE e
 
 The response is `{"schema_version":1,"records":[...]}`. Each record has `request_id`, UTC `occurred_at`, `vendor_id`, `channel_id`, `category`, `upstream_status`, `upstream_code`, `summary`, `action` and `health`. The upstream HTTP status is a number or `null` and can differ from the status CPA uses for cooldown. A recognized business code is a string, such as `"4011"` on an HTTP 200 SSE stream. An absent or unverified code is `null`. The channel ID uses the same derivation as `summary.accounts[].account_id` and can be empty if the credential identifier is unavailable. Health comes from the current CPA credential snapshot and can be `active`, `unavailable`, `disabled`, `error`, or `unknown`. Reading diagnostics makes no upstream requests. Consumers should ignore unfamiliar fields and enum values.
 
+### Channel health and recovery
+
+A 401, an invalid session, or confirmed account-wide quota exhaustion takes that account out of routing. A vendor error that identifies a model entitlement or model-specific quota takes only that account's model out of routing. A 429 or Trae SSE `4011` cools down the affected account. A healthy candidate can take over. When CPA passes candidates to the plugin and none can route, the plugin returns HTTP 503 with `channel_unavailable`. CPA can return its existing cooldown error when it filters all candidates first.
+
+The default backoff is 5 minutes, 15 minutes, 1 hour, then 6 hours per attempt. Longer upstream `Retry-After` values and CPA cooldowns still apply. When the window ends, one eligible live request can test recovery. Success resets the backoff. Failure advances it. Health records persist in `state.json`. Scheduled jobs continue using the existing free keepalive and quota interfaces.
+
+Adding a credential through the plugin, completing callback or SMS login, or completing CPA plugin login triggers a quota read and a minimal streaming check after the credential is saved. The check asks for `max_tokens=1` and stops reading at the first generated chunk or completion frame. Vendor protocol minimums still apply, and the check may use a small amount of quota. Vendors without a quota endpoint still run the connectivity check. After replacing auth files directly, run a manual recheck. When `notify_alerts` is enabled, configured Webhook and SMTP channels receive an alert on entry to manual recovery or when all registered channels for an alias are unavailable. Delivery uses bounded retries, and ongoing traffic does not send the same alert again.
+
+| Management route | Purpose |
+| --- | --- |
+| `GET /v0/management/plugins/freetier/health` | Returns `schema_version: 1`, `accounts`, and `aliases` from local state and the CPA registry. Makes no upstream requests. |
+| `POST /v0/management/plugins/freetier/health/recheck` | Accepts `{"account_id":"<derived ID>"}` for one enabled account, with an optional official `model_id`. Returns HTTP 202 and publishes the result through GET. Returns 409 while that account is being checked. |
+
+Both routes require CPA management authentication and return `Cache-Control: no-store`. Member credentials, anonymous requests, and native proxy keys have no access to these routes. After verifying recovery from an account-wide failure, the plugin tries to clear that credential's CPA cooldown once it confirms the credential still matches. The result is recorded as `last_self_check.host_cooldown_reset`. Hosts without that capability retain their own cooldowns.
+
+- `accounts[].account_id` also appears in the summary and upstream error diagnostics. The `models` array lists models with their own observed health record. Account-level health gates all models on that account.
+- `status` can be `healthy`, `cooling_down`, `half_open`, `checking`, or `manual_required`. It can also reflect a CPA status of `unavailable`, `error`, `disabled`, or `unknown`. The separate `host_health` field uses the same rules as upstream diagnostics. The existing `summary.health` is an account display status that can also reflect cached quota and token expiry.
+- `cooldown_stage` is 0 or 1–4. `next_probe_at` is a UTC timestamp or `null`. An account awaiting action has a `manual_reason`. `last_error` uses the existing safe categories, actions, and business-code allowlist. `last_self_check` has a UTC time, quota outcome, and connectivity outcome. Missing observations are `null`.
+- `aliases` counts all registered channels under each configured alias, including available, checking, and unverified channels. A half-open channel remains counted as unavailable until a successful trial. Alias notifications carry the corresponding `alias_id`.
+
 Members receive the safe error from their own request. Administrators can correlate a record with plugin logs via `request_id`. Plugin diagnostics use fixed summaries and known classifications. CPA's raw request logs are controlled separately by the host's `request-log` setting.
 
 ### 3. Model Aliases and Cross-Provider Routing
@@ -263,6 +283,7 @@ The following common settings can be configured under `plugins.configs.freetier`
 | `notify_include_history` | bool | `false` | Include each account's daily check-in history summary in the report |
 | `notify_dedup_minutes` | int | `60` | Dedupe window for the same alert in minutes (0 falls back to default) |
 | `notify_token_expiry_days` | int | `3` | Days ahead to warn about expiring tokens (0 falls back to default) |
+| `health_max_cooldown_minutes` | int | `360` | Plugin backoff cap and final stage duration, 1–10080 minutes. Longer upstream `Retry-After` values still apply. |
 
 ## Project Architecture
 

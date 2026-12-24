@@ -247,12 +247,16 @@ func FetchBalance(ctx context.Context, pointsBase string, cred *Credential) (ava
 		return 0, Classify(resp.StatusCode, string(raw))
 	}
 	data, errDecode := decodeAPIData[struct {
-		AvailablePoints any `json:"available_points"`
+		AvailablePoints json.Number `json:"available_points"`
 	}](resp.StatusCode, raw, "balance")
 	if errDecode != nil {
 		return 0, errDecode
 	}
-	return int64(core.IntFromAny(data.AvailablePoints)), nil
+	points, errNumber := data.AvailablePoints.Int64()
+	if errNumber != nil {
+		return 0, &core.Failure{Kind: core.FailureKindTransient, Status: resp.StatusCode, Msg: "balance: missing or invalid available points"}
+	}
+	return points, nil
 }
 
 // UserProfile 是账号资料接口返回的展示与组织信息。

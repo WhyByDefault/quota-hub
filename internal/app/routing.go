@@ -37,6 +37,7 @@ func (a *App) handleSchedulerPick(request []byte) ([]byte, error) {
 
 type routeChannel struct {
 	cost           float64
+	model          string
 	disabled       bool
 	supportsImages bool
 }
@@ -45,9 +46,6 @@ func (a *App) pickRoute(rpc pluginapi.SchedulerPickRequest) pluginapi.SchedulerP
 	cfg := a.Config()
 	image := cfg.ImageAwareRouting && http.Header(rpc.Options.Headers).Get(routingImageHeader) == "1"
 	var result pluginapi.SchedulerPickResponse
-	if !cfg.CostPriorityRouting && !image {
-		return result
-	}
 	_, model := a.registry.SplitModelID(rpc.Model)
 	model = strings.TrimSpace(model)
 	// 与宿主已发布模型的查找顺序一致，优先匹配完整模型名，
@@ -61,6 +59,8 @@ func (a *App) pickRoute(rpc pluginapi.SchedulerPickRequest) pluginapi.SchedulerP
 	lowest := math.Inf(1)
 	other := 0
 	imageExcluded := false
+	healthExcluded := false
+	var probeCandidate string
 	for _, candidate := range rpc.Candidates {
 		if candidate.Provider != providerKey {
 			other++
@@ -87,7 +87,7 @@ func (a *App) pickRoute(rpc pluginapi.SchedulerPickRequest) pluginapi.SchedulerP
 				credits, supportsImages, _ = a.models.RoutingMetadata(vendor.ID(), official)
 			}
 			channel = routeChannel{
-				cost: routingCost(credits), supportsImages: supportsImages,
+				cost: routingCost(credits), supportsImages: supportsImages, model: official,
 				disabled: !core.RealmEnabled(cfg.EnabledRealms, vendor.Region()) || a.isModelDisabled(vendor.ID(), official),
 			}
 			channels[vendor.ID()] = channel
@@ -97,8 +97,28 @@ func (a *App) pickRoute(rpc pluginapi.SchedulerPickRequest) pluginapi.SchedulerP
 			imageExcluded = imageExcluded || !channel.disabled
 			continue
 		}
+		fileID := core.FirstNonEmpty(candidate.Attributes["uid"], core.FileIDFromFileName(candidate.ID))
+		allowed, halfOpen := a.healthEligibility(healthTargetFor(vendor.ID(), fileID, candidate.ID, channel.model))
+		if !allowed {
+			result.ExcludeCandidates = append(result.ExcludeCandidates, candidate.ID)
+			healthExcluded = true
+			continue
+		}
+		if halfOpen && probeCandidate == "" {
+			probeCandidate = candidate.ID
+		}
 		eligible[candidate.ID] = channel.cost
 		lowest = min(lowest, channel.cost)
+	}
+	if len(eligible) == 0 && other == 0 && healthExcluded {
+		const message = "no available channel for the requested model"
+		body, _ := json.Marshal(map[string]map[string]string{"error": {
+			"type": "server_error", "code": healthUnavailable, "message": message,
+		}})
+		return pluginapi.SchedulerPickResponse{
+			Handled: true, Reject: true, RejectCode: healthUnavailable,
+			RejectReason: message, RejectHTTPStatus: http.StatusServiceUnavailable, RejectBody: body,
+		}
 	}
 	if len(eligible) == 0 && other == 0 && imageExcluded {
 		// CPA 的 Claude 处理器只保留 error.type 和 message，Responses 使用 error.code。
@@ -110,6 +130,11 @@ func (a *App) pickRoute(rpc pluginapi.SchedulerPickRequest) pluginapi.SchedulerP
 			RejectReason: imageUnavailableMessage, RejectHTTPStatus: http.StatusBadRequest,
 			RejectBody: body,
 		}
+	}
+	// 让已到期的频道获得一次真实流量，即使同池有更低倍率的健康备选。
+	// 执行入口才预留名额，宿主放弃本次选择时无需回收预留。
+	if probeCandidate != "" {
+		return pluginapi.SchedulerPickResponse{Handled: true, AuthID: probeCandidate}
 	}
 	if cfg.CostPriorityRouting {
 		// 按宿主的输入顺序返回排除项，便于诊断与测试。

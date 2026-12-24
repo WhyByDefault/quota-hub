@@ -138,6 +138,8 @@ func (s *Service) managementRoutes(prefix string) []pluginapi.ManagementRoute {
 		{Method: "GET", Path: prefix + "/doctor", Description: "只读检查凭证、模型池和配置。"},
 		{Method: "GET", Path: prefix + "/summary", Description: "账号、签到、额度趋势与别名调用汇总。"},
 		{Method: "GET", Path: prefix + upstreamErrorPath, Description: "查询最近的脱敏上游执行错误。"},
+		{Method: "GET", Path: prefix + healthPath, Description: "查看渠道健康和别名可用性。"},
+		{Method: "POST", Path: prefix + healthPath + "/recheck", Description: "人工修复后重新检查一个账号。"},
 		{Method: "GET", Path: prefix + "/members", Description: "查看成员与访问状态。"},
 		{Method: "POST", Path: prefix + "/members", Description: "邀请成员并签发访问凭证。"},
 		{Method: "POST", Path: prefix + "/members/status", Description: "变更成员访问状态。"},
@@ -217,6 +219,12 @@ func (s *Service) Handle(request []byte) ([]byte, error) {
 
 	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, upstreamErrorPath):
 		return core.OKEnvelope(s.upstreamErrorsResponse(rpc))
+
+	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, healthPath):
+		return core.OKEnvelope(s.healthResponse(rpc, false))
+
+	case method == http.MethodPost && matchesManagementPath(rpc.Path, id.ID, healthPath+"/recheck"):
+		return core.OKEnvelope(s.healthResponse(rpc, true))
 
 	// 成员路由只注册在 CPA 管理 API 下，由宿主先校验管理密钥。
 	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, "/members"):

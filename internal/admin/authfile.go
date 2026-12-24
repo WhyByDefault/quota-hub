@@ -53,6 +53,17 @@ func (s *Service) saveAuthFile(callbackID, fileName string, raw []byte) error {
 	return saveAuthFileInto(s.authFallbackDirs(), true, callbackID, fileName, raw)
 }
 
+func (s *Service) saveNewAuthorization(callbackID, fileName string, raw []byte) error {
+	if err := s.saveAuthFile(callbackID, fileName, raw); err != nil {
+		return err
+	}
+	if health, ok := s.deps.(AuthorizationHealth); ok {
+		name := sanitizeAuthFileName(fileName)
+		health.AuthorizationSaved(name, hostbridge.AlignCredentialUID(raw, name))
+	}
+	return nil
+}
+
 // createFirst 为 true 时允许创建第一个目录（状态目录下的 auths 未必已存在）。
 func saveAuthFileInto(dirs []string, createFirst bool, callbackID, fileName string, raw []byte) error {
 	name := sanitizeAuthFileName(fileName)

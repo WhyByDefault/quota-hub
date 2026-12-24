@@ -194,6 +194,7 @@ func (a *App) handlePluginReconfigure(request []byte) ([]byte, error) {
 		}
 	}
 	a.applyModelCatalog(cfg)
+	a.wakeHealthMonitor()
 	logger.Info("已重新配置：区域=%v", cfg.EnabledRealms)
 	return core.OKEnvelope(a.Registration())
 }

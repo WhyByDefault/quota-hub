@@ -233,7 +233,11 @@ func (v *adapter) ExecuteStream(ctx context.Context, cred *core.Credential, req 
 		return errNative
 	}
 	account := creditAccount{fileID: cred.FileIDValue(), uid: native.UIDValue()}
-	if errCooldown := v.checkCreditCooldown(account); errCooldown != nil {
+	if req.HealthCheck {
+		v.creditMu.Lock()
+		delete(v.creditCooldown, account)
+		v.creditMu.Unlock()
+	} else if errCooldown := v.checkCreditCooldown(account); errCooldown != nil {
 		return errCooldown
 	}
 	v.rt.noteTrialUse(string(v.region), req.Model)
