@@ -190,6 +190,8 @@ The following routes require CPA management authentication and return JSON with 
 
 An empty list returns `{"members":[]}`. A duplicate invitation or action on a revoked member returns 409. A missing member returns 404. Member management and member authentication fail when the state file is unavailable.
 
+With `eceasy/cli-proxy-api:v8.1.27` and `golang:1.26.10` cached locally, run `./tests/e2e/members_http.sh` to check management authentication, key rotation, revocation and restart. CI prepares the images before running the isolated test. The test publishes no ports and uses a loopback upstream inside the container.
+
 ## Configuration
 
 The following common settings can be configured under `plugins.configs.freetier` in the host `config.yaml` (most runtime settings can be adjusted directly on the console page and take effect immediately):
