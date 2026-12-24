@@ -52,6 +52,7 @@ type preparedExecution struct {
 	vendor     core.Vendor
 	credential *core.Credential
 	model      string
+	requested  string
 	ctx        context.Context
 	admit      func() error
 	// modelAliased 报告请求命中了别名：出站前需要把请求体里的模型名一并还原。
@@ -91,7 +92,7 @@ func (a *App) handleExecutorExecute(request []byte) ([]byte, error) {
 		}
 		ctx = hostbridge.WithHTTPAdmission(ctx, prepared.admit)
 	}
-	attempt, errHealth := a.beginHealthAttempt(prepared.healthTarget())
+	attempt, errHealth := a.beginRoutedHealthAttempt(prepared.healthTarget(), prepared.requested)
 	if errHealth != nil {
 		return nil, errHealth
 	}
@@ -291,7 +292,7 @@ func (a *App) runStreamExecution(streamCtx context.Context, cancelStream context
 	var attempt healthAttempt
 	var rejected error
 	if errForward == nil {
-		attempt, rejected = a.beginHealthAttempt(prepared.healthTarget())
+		attempt, rejected = a.beginRoutedHealthAttempt(prepared.healthTarget(), prepared.requested)
 		if rejected == nil {
 			errForward = prepared.vendor.ExecuteStream(ctx, prepared.credential, prepared.executeRequest(), sink)
 		}
@@ -444,6 +445,7 @@ func (a *App) prepareExecution(request []byte) (preparedExecution, error) {
 	// 客户端请求的是别名时还原成上游官方 ID：禁用校验与出站都用官方 ID，
 	// 因此还原必须发生在两者之前。
 	prepared.model, prepared.alias = a.models.ResolveExecutionModel(vendor.ID(), bareModel)
+	prepared.requested = bareModel
 	prepared.modelAliased = prepared.model != bareModel
 	if memberBody != nil {
 		// 请求体模型使用已授权的凭证模型，覆盖按请求体选择模型的供应商。

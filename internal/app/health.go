@@ -30,9 +30,10 @@ type healthRuntime struct {
 }
 
 type healthTarget struct {
-	account string
-	model   string
-	vendor  string
+	account  string
+	model    string
+	vendor   string
+	aliasKey string
 }
 
 type healthAttempt struct {
@@ -43,11 +44,8 @@ type healthAttempt struct {
 
 func healthTargetFor(vendorID, fileID, authID, model string) healthTarget {
 	account := admin.AccountID(vendorID, fileID, authID)
-	target := healthTarget{account: account, vendor: vendorID}
-	if account != "" && strings.TrimSpace(model) != "" {
-		target.model = account + "." + healthDigest(model)
-	}
-	return target
+	return healthTarget{account: account, vendor: vendorID, model: state.AccountModelKey(account, model),
+		aliasKey: strings.ToLower(strings.TrimSpace(vendorID)) + ":" + strings.TrimSpace(model)}
 }
 
 func healthDigest(value string) string {
@@ -95,6 +93,10 @@ func (a *App) healthAdmissionLocked(target healthTarget, now time.Time) (bool, s
 }
 
 func (a *App) beginHealthAttempt(target healthTarget) (healthAttempt, error) {
+	return a.beginRoutedHealthAttempt(target, "")
+}
+
+func (a *App) beginRoutedHealthAttempt(target healthTarget, requested string) (healthAttempt, error) {
 	attempt := healthAttempt{target: target}
 	if target.account == "" {
 		return attempt, nil
@@ -102,7 +104,7 @@ func (a *App) beginHealthAttempt(target healthTarget) (healthAttempt, error) {
 	a.health.mu.Lock()
 	defer a.health.mu.Unlock()
 	allowed, probe := a.healthAdmissionLocked(target, a.now())
-	if !allowed {
+	if !allowed || a.store.ModelRouteBlocked(target.model, target.aliasKey, requested) {
 		return attempt, core.RetryablePluginError(healthUnavailable, "所选渠道暂不可用，请稍后重试。", http.StatusServiceUnavailable)
 	}
 	a.health.seq++

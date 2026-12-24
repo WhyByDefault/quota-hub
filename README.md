@@ -192,12 +192,34 @@ OpenAI 兼容对话仍使用原有的 HTTP 错误响应和 SSE 终止错误。�
 
 两条路径均使用 CPA 管理鉴权并返回 `Cache-Control: no-store`。成员、匿名调用者及原生代理 Key 无法访问。恢复账号级故障时，插件在确认凭证仍匹配的情况下尝试清除该凭证的 CPA 旧冷却。调用结果记录在 `last_self_check.host_cooldown_reset`，宿主不支持时仍保留既有宿主冷却。
 
-- `accounts[].account_id` 与 `summary.accounts[].account_id` 及 `upstream-errors.records[].channel_id` 同源。`models` 只列出有独立健康记录的模型，账号级状态适用于该账号的全部模型。
+- `accounts[].account_id` 与 `summary.accounts[].account_id` 及 `upstream-errors.records[].channel_id` 同源。`models` 列出有独立健康记录或已停用的模型，账号级状态适用于该账号的全部模型。
 - `status` 包含 `healthy`、`cooling_down`、`half_open`、`checking`、`manual_required`，也可回落为宿主的 `unavailable`、`error`、`disabled` 或 `unknown`。独立的 `host_health` 与错误诊断的 `health` 使用同一 CPA 快照规则。`summary.health` 继续用于账号展示，可受历史额度读取结果和凭证过期时间影响。
 - `cooldown_stage` 为 0 或 1–4，`next_probe_at` 为 UTC 时间或 `null`。需要人工处理时有 `manual_reason`。`last_error` 沿用错误诊断的脱敏分类、处理动作和业务码白名单。`last_self_check` 包含 UTC 时间、额度检查结果和连通检查结果。缺失时返回 `null`。
 - `aliases` 以已配置的对外别名为单位，提供渠道总数以及可用、自检中和宿主状态未确认的渠道数。恢复前的半开候选仍计为故障中。别名通知携带 `alias_id`，可在此查询关联到别名。
 
 成员只收到自身请求的安全错误。管理员可用 `request_id` 关联插件日志与记录。诊断和插件错误日志只使用固定摘要与已知分类。CPA 的原始请求日志由宿主的 `request-log` 设置控制。
+
+### 按需探测模型可用性
+
+在管理 API 读取账号模型目录后，提交一个或一组 `account_id` 与官方 `model_id`。探测只处理明确选中的项，可跨渠道选择，不安排定时扫描。探测经现有对话适配器和 CPA 出站桥，发送固定短消息，要求 `max_tokens=1`，收到首个有效生成片段、完成帧或错误后停止。供应商协议下限仍生效，探测可能消耗少量额度或积分。
+
+以下路径统一以 `/v0/management/plugins/freetier` 开头，要求 CPA 管理鉴权，返回 `Cache-Control: no-store` 与 `schema_version: 1`。匿名、成员和原生代理 Key 均无权限。
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /models/availability` | 返回 `models`。每项含 `account_id`、`vendor_id`、`model_id`、`published`、`mode`、`result`、`host_health`、`health_status`、`recommendation_eligible`、`last_probe`。只读目录与已保存证据。 |
+| `POST /models/probes` | 提交 `{"targets":[{"account_id":"<派生账号 ID>","model_id":"<官方模型 ID>"}]}`，支持 1–128 项，HTTP 202 返回任务。 |
+| `GET /models/probes?id=<任务 ID>` | 返回任务的 `id`、`status`、UTC `created_at`、`finished_at` 和 `items`。任务 ID 为 32 位小写十六进制字符。 |
+| `POST /models/probes/cancel` | 提交 `{"id":"<任务 ID>"}`，取消排队与在途项，返回当前任务；可重复调用。 |
+| `POST /models/availability` | 提交账号 ID、官方模型 ID 及 `mode`（`disabled`、`excluded` 或 `enabled`），返回更新后的 `model`。 |
+
+任务状态为 `queued`、`running`、`canceling`、`completed` 或 `canceled`。每个 `items` 条目含目标、`vendor_id` 和 `status`（`queued`、`running`、`completed`、`skipped` 或 `canceled`）。完成项提供 `evidence`，跳过项提供 `reason`，例如 `health_blocked`、`host_unavailable`、`model_not_published`、`model_disabled`、`probe_backoff` 或 `configuration_changed`。未完成、跳过和取消不更新最近证据。最近 32 个已结束任务保留在进程内，重启可继续读取已落盘的模型状态。
+
+`last_probe` 与任务 `evidence` 使用相同字段，含 `result`、UTC `probed_at`、`duration_ms`、`upstream_status`、`upstream_code`、`action` 和 `request_id`。未探测模型的 `result` 为 `unknown`，`last_probe` 为 `null`。结果包括 `available`、明确权限拒绝的 `http_400_forbidden`、其他明确模型不可用的 `model_unavailable`、`unauthorized`、`rate_limited`、`quota_exhausted`、`timeout` 和 `unknown`。未知 HTTP 状态或未确认的业务码返回 `null`。失败可用 `request_id` 关联插件日志及 `/upstream-errors`，证据不含上游正文或凭证。
+
+同一账号模型在排队或运行时只接受一次探测。列表内重复项合并，跨任务冲突返回 HTTP 409 `model_probe_busy`。最多同时保留 8 个运行或排队任务，队列满返回 HTTP 429 `model_probe_queue_full`。参数错误返回 400（`invalid_probe_targets`、`invalid_probe_id`、`invalid_model_target` 或 `invalid_model_mode`），未知目标或任务返回 404（`unknown_model_target` 或 `model_probe_not_found`），目录、后台服务或写盘失败返回 503（`model_availability_unavailable`、`model_probe_unavailable` 或 `model_availability_write_failed`）。未知结果或超时至少间隔一分钟再试。已在冷却、待人工恢复或被 CPA 拒绝的目标会跳过，合格的半开请求共享健康试探名额。4011 和其他明确限流进入既有冷却。
+
+`excluded` 从推荐和预设自动池移除该账号模型，保留显式配置的路由。`disabled` 同时阻断该账号模型的对话出站。两者都保留缓存与别名。`enabled` 恢复该项治理设置，健康熔断或宿主停用仍须经既有恢复流程。`recommendation_eligible` 反映当前入池资格，实际探测结论读 `result`。
 
 ### 3. 模型别名与跨供应商路由
 
@@ -410,6 +432,8 @@ Doctor 检查凭证解析、缺失和权限、Token 临期与已过期、混池�
 | `notify_dedup_minutes` | int | `60` | 同一异常告警的去重窗口（分钟，0 回落默认值） |
 | `notify_token_expiry_days` | int | `3` | Token 过期预警提前天数（0 回落默认值） |
 | `health_max_cooldown_minutes` | int | `360` | 插件退避上限及第四阶段时长，1–10080 分钟。更长的上游 `Retry-After` 仍生效。 |
+| `model_probe_timeout_seconds` | int | `15` | 按需模型探测的单项超时，1–60 秒。 |
+| `model_probe_concurrency` | int | `3` | 每个插件实例所有探测任务共享的并发上限，1–8。 |
 
 ## 项目架构
 

@@ -221,6 +221,25 @@ func isModelBlocked(status int, body string) bool {
 
 const modelBlockMsgMarker = "service info not found"
 
+// probeModelForbidden 只采信错误信封里的明确模型访问拒绝。
+func probeModelForbidden(body []byte) bool {
+	var envelope struct {
+		Message string `json:"message"`
+		Msg     string `json:"msg"`
+		Error   struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &envelope) != nil {
+		return false
+	}
+	message := strings.ToLower(core.FirstNonEmpty(envelope.Error.Message, envelope.Message, envelope.Msg))
+	return core.ContainsAny(message, []string{
+		"no access to this model", "no permission to use this model", "model is not available",
+		"model is not supported", "无权使用该模型", "无权限使用该模型", "该模型不可用",
+	})
+}
+
 // objectHasModelBlock 检查一个 JSON 对象里的 code/msg 字段是否表示模型不可用。
 func objectHasModelBlock(fields map[string]any) bool {
 	for _, key := range []string{"code", "errCode", "error_code"} {

@@ -88,11 +88,11 @@ func (a *App) healthSnapshotLocked(accounts []auth.Account, published []pluginap
 		}
 		known := make(map[string]bool)
 		for _, model := range a.models.Registered(account.Vendor.ID()) {
-			a.addHealthModel(&row, account, model.ID, current.ChannelHealth, known, now)
+			a.addHealthModel(&row, account, model.ID, current, known, now)
 		}
 		for _, name := range modelsByAccount[hostID] {
 			official := a.resolveOutboundModel(account.Vendor.ID(), name)
-			a.addHealthModel(&row, account, official, current.ChannelHealth, known, now)
+			a.addHealthModel(&row, account, official, current, known, now)
 		}
 		sort.Slice(row.Models, func(i, j int) bool { return row.Models[i].ModelID < row.Models[j].ModelID })
 		out.Accounts = append(out.Accounts, row)
@@ -136,6 +136,7 @@ func (a *App) healthSnapshotLocked(accounts []auth.Account, published []pluginap
 				alias.Channels++
 				accountRecord, modelRecord := current.ChannelHealth[target.account], current.ChannelHealth[target.model]
 				switch {
+				case current.ModelRouteBlocked(target.model, target.aliasKey, name):
 				case a.health.checks[target.account] != nil:
 					alias.CheckingChannels++
 				case !recordBlocked(accountRecord) && !recordBlocked(modelRecord):
@@ -151,15 +152,16 @@ func (a *App) healthSnapshotLocked(accounts []auth.Account, published []pluginap
 	return out
 }
 
-func (a *App) addHealthModel(row *admin.HealthAccount, account auth.Account, model string, records map[string]state.ChannelHealth, seen map[string]bool, now time.Time) {
+func (a *App) addHealthModel(row *admin.HealthAccount, account auth.Account, model string, current state.State, seen map[string]bool, now time.Time) {
 	target := accountHealthTarget(account, model)
-	record, found := records[target.model]
-	if !found || seen[target.model] {
+	record, found := current.ChannelHealth[target.model]
+	disabled := current.ModelAvailability[target.model].Mode == state.ModelDisabled
+	if (!found && !disabled) || seen[target.model] {
 		return
 	}
 	seen[target.model] = true
 	status := healthStatus(record, false, a.health.probes[target.model] != 0, now)
-	if a.isModelDisabled(account.Vendor.ID(), model) || row.Status == "disabled" {
+	if disabled || a.isModelDisabled(account.Vendor.ID(), model) || row.Status == "disabled" {
 		status.Status = "disabled"
 	}
 	row.Models = append(row.Models, admin.HealthModel{HealthStatus: status, ModelID: model})

@@ -66,10 +66,11 @@ type App struct {
 	streamWG      sync.WaitGroup
 	nextStreamKey uint64
 
-	pool   *auth.Pool
-	tasks  *tasks.Service
-	admin  *admin.Service
-	health healthRuntime
+	pool        *auth.Pool
+	tasks       *tasks.Service
+	admin       *admin.Service
+	health      healthRuntime
+	modelProbes modelProbeRuntime
 }
 
 // New 构造一个 App。
@@ -95,6 +96,11 @@ func New(opts Options) (*App, error) {
 			reset:   map[string]uint64{},
 			probes:  map[string]uint64{},
 			checks:  map[string]*healthCheckRun{},
+			wake:    make(chan struct{}, 1),
+		},
+		modelProbes: modelProbeRuntime{
+			batches: make(map[string]*modelProbeBatch),
+			claimed: make(map[string]bool),
 			wake:    make(chan struct{}, 1),
 		},
 	}

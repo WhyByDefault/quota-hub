@@ -141,9 +141,10 @@ type State struct {
 	// Notify 是控制台保存的通知配置；nil = 未设置，回落 config.yaml。
 	Notify *NotifySettings `json:"notify,omitempty"`
 	// NotifySent 记录告警/日报最近一次成功发送的时间（RFC3339，键为去重键）。
-	NotifySent         map[string]string        `json:"notify_sent,omitempty"`
-	ChannelHealth      map[string]ChannelHealth `json:"channel_health,omitempty"`
-	HealthAliasOutages map[string]bool          `json:"health_alias_outages,omitempty"`
+	NotifySent         map[string]string            `json:"notify_sent,omitempty"`
+	ChannelHealth      map[string]ChannelHealth     `json:"channel_health,omitempty"`
+	ModelAvailability  map[string]ModelAvailability `json:"model_availability,omitempty"`
+	HealthAliasOutages map[string]bool              `json:"health_alias_outages,omitempty"`
 	// TaskSchedules 是按任务族保存的整点小时列表（0-23）。
 	// 与 TaskScheduleMinutes 并存：整点是存量语义，分钟是精确排程。两者同时
 	// 存在时**分钟优先**（见 tasks.EffectiveScheduleMinutes）。
@@ -352,6 +353,7 @@ func (s *Store) Snapshot() State {
 func clone(state *State) State {
 	out := *state
 	out.ChannelHealth = cloneHealthRecords(state.ChannelHealth)
+	out.ModelAvailability = cloneModelAvailability(state.ModelAvailability)
 	out.HealthAliasOutages = maps.Clone(state.HealthAliasOutages)
 	out.Models = append([]core.CachedModel(nil), state.Models...)
 	out.TaskSchedules = make(map[string][]int, len(state.TaskSchedules))

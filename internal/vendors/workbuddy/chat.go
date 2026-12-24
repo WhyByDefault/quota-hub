@@ -279,7 +279,8 @@ type ChatRequest struct {
 	// ClientIP 是客户端 IP（仅在 PassthroughIP 开启时才会上送）。
 	ClientIP string
 	// Meta 是会话头族。
-	Meta ChatMeta
+	Meta       ChatMeta
+	ModelProbe bool
 }
 
 // ChatResult 是一次对话调用的结果。
@@ -338,7 +339,12 @@ func (c *Client) ChatStream(req ChatRequest) (io.ReadCloser, error) {
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, apiBodyLimit))
 		closeBody(resp.Body)
-		return nil, enrichClassifyError(resp.StatusCode, string(body), resp.Header)
+		failure := enrichClassifyError(resp.StatusCode, string(body), resp.Header)
+		if req.ModelProbe && failure.Kind == core.FailureKindClient && resp.StatusCode == http.StatusBadRequest &&
+			probeModelForbidden(body) {
+			failure.Kind = core.FailureKindModelBlocked
+		}
+		return nil, failure
 	}
 	return resp.Body, nil
 }

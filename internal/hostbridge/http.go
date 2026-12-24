@@ -54,10 +54,16 @@ type transport struct {
 }
 
 type httpAdmissionKey struct{}
+type cancelableHTTPKey struct{}
 
 // WithHTTPAdmission 在已取得桥接槽位时核对该请求是否仍可出站。
 func WithHTTPAdmission(ctx context.Context, admit func() error) context.Context {
 	return context.WithValue(ctx, httpAdmissionKey{}, admit)
+}
+
+// WithCancelableHTTP 让宿主在收到响应头之前也能取消出站请求。
+func WithCancelableHTTP(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cancelableHTTPKey{}, true)
 }
 
 // RoundTrip 实现 http.RoundTripper：把请求转成宿主 HTTP 桥调用。
@@ -80,6 +86,20 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	method := pluginabi.MethodHostHTTPDo
 	if t.stream {
 		method = pluginabi.MethodHostHTTPDoStream
+	}
+	var cleanup func()
+	if cancelable, _ := ctx.Value(cancelableHTTPKey{}).(bool); cancelable {
+		operation, finish, err := openHTTPOperation(ctx)
+		if err != nil {
+			return nil, err
+		}
+		payload.OperationID = operation.ID
+		cleanup = finish
+		defer func() {
+			if cleanup != nil {
+				cleanup()
+			}
+		}()
 	}
 	raw, errCall := CallCtx(ctx, method, payload)
 	if errCall != nil {
@@ -109,7 +129,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	streamBody := &streamBody{
 		ctx:      ctx,
 		streamID: rpc.StreamID,
+		finish:   cleanup,
 	}
+	cleanup = nil
 	return buildResponse(req, rpc.StatusCode, rpc.Headers, streamBody), nil
 }
 
@@ -149,10 +171,11 @@ func buildResponse(req *http.Request, status int, header http.Header, body io.Re
 // 只填扁平字段（method/url/headers/body）：宿主对扁平与嵌套两种形态都接受，
 // 扁平形态更简单且不容易漏字段。
 type rpcHostHTTPRequest struct {
-	Method  string      `json:"method,omitempty"`
-	URL     string      `json:"url,omitempty"`
-	Headers http.Header `json:"headers,omitempty"`
-	Body    []byte      `json:"body,omitempty"`
+	OperationID string      `json:"operation_id,omitempty"`
+	Method      string      `json:"method,omitempty"`
+	URL         string      `json:"url,omitempty"`
+	Headers     http.Header `json:"headers,omitempty"`
+	Body        []byte      `json:"body,omitempty"`
 }
 
 // rpcHostHTTPResponse 是 host.http.do 的响应体。
@@ -229,6 +252,7 @@ type rpcHostHTTPStreamCloseRequest struct {
 type streamBody struct {
 	ctx      context.Context
 	streamID string
+	finish   func()
 
 	mu       sync.Mutex
 	closed   bool
@@ -343,6 +367,10 @@ func (b *streamBody) Close() error {
 	b.closed = true
 	b.mu.Unlock()
 
+	if b.finish != nil {
+		b.finish()
+		return nil
+	}
 	if strings.TrimSpace(b.streamID) == "" {
 		return nil
 	}

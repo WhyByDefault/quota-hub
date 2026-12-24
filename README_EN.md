@@ -174,12 +174,34 @@ Adding a credential through the plugin, completing callback or SMS login, or com
 
 Both routes require CPA management authentication and return `Cache-Control: no-store`. Member credentials, anonymous requests, and native proxy keys have no access to these routes. After verifying recovery from an account-wide failure, the plugin tries to clear that credential's CPA cooldown once it confirms the credential still matches. The result is recorded as `last_self_check.host_cooldown_reset`. Hosts without that capability retain their own cooldowns.
 
-- `accounts[].account_id` also appears in the summary and upstream error diagnostics. The `models` array lists models with their own observed health record. Account-level health gates all models on that account.
+- `accounts[].account_id` also appears in the summary and upstream error diagnostics. The `models` array lists models with their own observed health record and disabled models. Account-level health gates all models on that account.
 - `status` can be `healthy`, `cooling_down`, `half_open`, `checking`, or `manual_required`. It can also reflect a CPA status of `unavailable`, `error`, `disabled`, or `unknown`. The separate `host_health` field uses the same rules as upstream diagnostics. The existing `summary.health` is an account display status that can also reflect cached quota and token expiry.
 - `cooldown_stage` is 0 or 1–4. `next_probe_at` is a UTC timestamp or `null`. An account awaiting action has a `manual_reason`. `last_error` uses the existing safe categories, actions, and business-code allowlist. `last_self_check` has a UTC time, quota outcome, and connectivity outcome. Missing observations are `null`.
 - `aliases` counts all registered channels under each configured alias, including available, checking, and unverified channels. A half-open channel remains counted as unavailable until a successful trial. Alias notifications carry the corresponding `alias_id`.
 
 Members receive the safe error from their own request. Administrators can correlate a record with plugin logs via `request_id`. Plugin diagnostics use fixed summaries and known classifications. CPA's raw request logs are controlled separately by the host's `request-log` setting.
+
+### On-demand model availability
+
+Read the account model catalog, then submit one or more explicit pairs of derived `account_id` and official `model_id`. A selection can span channels. Probes run only on demand. The vendor chat adapter sends a short fixed message via the CPA HTTP bridge with `max_tokens=1`, subject to vendor protocol minimums. It stops on the first generated chunk, completion frame, or error. Probing can spend a small amount of quota or credit.
+
+All paths below start with `/v0/management/plugins/freetier`. They require CPA management authentication and return `Cache-Control: no-store` and `schema_version: 1`. Anonymous callers, member credentials, and native proxy keys have no access.
+
+| Method and path | Request and response |
+| --- | --- |
+| `GET /models/availability` | Returns `models`, each with `account_id`, `vendor_id`, `model_id`, `published`, `mode`, `result`, `host_health`, `health_status`, `recommendation_eligible`, and `last_probe`. Reads local data only. |
+| `POST /models/probes` | Send `{"targets":[{"account_id":"<derived ID>","model_id":"<official ID>"}]}` with 1–128 entries. Returns HTTP 202 and a batch. |
+| `GET /models/probes?id=<batch ID>` | Returns `id`, `status`, UTC `created_at`, `finished_at`, and `items`. Batch IDs contain 32 lowercase hexadecimal characters. |
+| `POST /models/probes/cancel` | Send `{"id":"<batch ID>"}` to cancel queued and in-flight items. Returns the current batch. Repeat calls are safe. |
+| `POST /models/availability` | Send the account ID, official model ID, and `mode` of `disabled`, `excluded`, or `enabled`. Returns the updated `model`. |
+
+Batch states are `queued`, `running`, `canceling`, `completed`, and `canceled`. Items carry the target, `vendor_id`, and a `status` of `queued`, `running`, `completed`, `skipped`, or `canceled`. Completed items carry `evidence`. Skipped items carry a `reason`, such as `health_blocked`, `host_unavailable`, `model_not_published`, `model_disabled`, `probe_backoff`, or `configuration_changed`. Only completed probes update the latest evidence. The 32 latest finished tasks live in memory. Model evidence and governance settings persist across restarts in `state.json`.
+
+`last_probe` and `evidence` share `result`, UTC `probed_at`, `duration_ms`, `upstream_status`, `upstream_code`, `action`, and `request_id`. An untested entry has `result: "unknown"` and `last_probe: null`. Results include `available`, `http_400_forbidden` for a confirmed model entitlement failure, `model_unavailable` for other confirmed model failures, `unauthorized`, `rate_limited`, `quota_exhausted`, `timeout`, and `unknown`. Unverified upstream statuses and business codes are `null`. Correlate failures with plugin logs and `/upstream-errors` using `request_id`. Evidence contains no upstream body or credential.
+
+Duplicate targets in one batch coalesce. A target already queued or running causes HTTP 409 `model_probe_busy`. A full queue of eight active batches returns HTTP 429 `model_probe_queue_full`. Invalid input returns 400 (`invalid_probe_targets`, `invalid_probe_id`, `invalid_model_target`, or `invalid_model_mode`). Unknown targets or batches return 404 (`unknown_model_target` or `model_probe_not_found`). Catalog, background service, or persistence failures return 503 (`model_availability_unavailable`, `model_probe_unavailable`, or `model_availability_write_failed`). Unknown results and timeouts have a one-minute retry backoff. Probes honor CPA and plugin health blocks, and half-open probes reserve the same slot as live traffic. Rate limits such as 4011 use existing cooldowns.
+
+`excluded` removes the account model from recommendations and automatic preset pools while preserving manually configured routes. `disabled` also stops chat routing to that account model. Both preserve the catalog cache and aliases. `enabled` restores that model's governance setting. Use the existing health recovery flow for any remaining health or host block. `recommendation_eligible` describes pool selection eligibility. Read `result` for the probe outcome.
 
 ### 3. Model Aliases and Cross-Provider Routing
 
@@ -284,6 +306,8 @@ The following common settings can be configured under `plugins.configs.freetier`
 | `notify_dedup_minutes` | int | `60` | Dedupe window for the same alert in minutes (0 falls back to default) |
 | `notify_token_expiry_days` | int | `3` | Days ahead to warn about expiring tokens (0 falls back to default) |
 | `health_max_cooldown_minutes` | int | `360` | Plugin backoff cap and final stage duration, 1–10080 minutes. Longer upstream `Retry-After` values still apply. |
+| `model_probe_timeout_seconds` | int | `15` | Per-target on-demand probe timeout, 1–60 seconds. |
+| `model_probe_concurrency` | int | `3` | Maximum concurrent probes across all batches per plugin instance, 1–8. |
 
 ## Project Architecture
 

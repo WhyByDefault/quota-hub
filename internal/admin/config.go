@@ -29,6 +29,8 @@ type PluginConfig struct {
 	ImageAwareRouting bool
 	// HealthMaxCooldownMinutes 限制插件对上游暂时性故障的退避时长。
 	HealthMaxCooldownMinutes int
+	ModelProbeTimeoutSeconds int
+	ModelProbeConcurrency    int
 	// MembersEnabled 由部署者显式开启托管成员凭证。
 	MembersEnabled bool
 	// StateDir 是插件状态目录（机器盐、模型缓存、任务记录、日志）。
@@ -111,6 +113,8 @@ func DefaultPluginConfig() PluginConfig {
 		CostPriorityRouting:      true,
 		ImageAwareRouting:        true,
 		HealthMaxCooldownMinutes: 360,
+		ModelProbeTimeoutSeconds: 15,
+		ModelProbeConcurrency:    3,
 		// 宿主日志镜像默认开启：面板日志页只读宿主 main.log，
 		// 不开这个开关插件日志在面板里完全不可见。
 		LogToHost:     true,
@@ -201,6 +205,18 @@ func applyConfigLine(cfg *PluginConfig, key, value string) error {
 			return fmt.Errorf("health_max_cooldown_minutes must be between 1 and 10080")
 		}
 		cfg.HealthMaxCooldownMinutes = minutes
+	case "model_probe_timeout_seconds":
+		seconds, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || seconds < 1 || seconds > 60 {
+			return fmt.Errorf("model_probe_timeout_seconds must be between 1 and 60")
+		}
+		cfg.ModelProbeTimeoutSeconds = seconds
+	case "model_probe_concurrency":
+		concurrency, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || concurrency < 1 || concurrency > 8 {
+			return fmt.Errorf("model_probe_concurrency must be between 1 and 8")
+		}
+		cfg.ModelProbeConcurrency = concurrency
 	case "members_enabled":
 		cfg.MembersEnabled = ParseBool(value, cfg.MembersEnabled)
 	case "state_dir":

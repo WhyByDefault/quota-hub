@@ -93,6 +93,36 @@ func TestModelProfilesRulesAndSummary(t *testing.T) {
 	}
 }
 
+func TestModelProfilePoolRequiresAnEligibleAccount(t *testing.T) {
+	c, active, _ := profileFixture(t)
+	models := c.profileModelsLocked(active)
+	const scoped = "workbuddycn:DeepSeek-V4.1-Flash"
+	current := c.store.Snapshot()
+	keyA := state.AccountModelKey("fixture-a", "DeepSeek-V4.1-Flash")
+	keyB := state.AccountModelKey("fixture-b", "DeepSeek-V4.1-Flash")
+	for i := range models {
+		if models[i].aliasKey == scoped {
+			models[i].channels = []string{keyA, keyB}
+		}
+	}
+	rules, _ := (modelProfileRequest{Profile: "balanced"}).rules()
+	current.ModelAvailability = map[string]state.ModelAvailability{keyA: {Mode: state.ModelExcluded}}
+	_, aliases, _, _ := c.profilePlanLocked(current, models, rules)
+	if aliases[scoped] == "" {
+		t.Fatal("另一个账号可用时应保留渠道")
+	}
+	current.ChannelHealth = map[string]state.ChannelHealth{keyB: {ManualReason: "model_unavailable"}}
+	_, aliases, _, _ = c.profilePlanLocked(current, models, rules)
+	if aliases[scoped] != "" {
+		t.Fatal("没有可入池账号的模型进入了自动池")
+	}
+	current.ModelAliases = map[string]string{scoped: "manual-fixture"}
+	_, aliases, _, _ = c.profilePlanLocked(current, models, rules)
+	if aliases[scoped] != "manual-fixture" {
+		t.Fatal("预设移除了用户显式配置")
+	}
+}
+
 func TestModelProfilesKeepManualAliasesAndRecompute(t *testing.T) {
 	c, active, models := profileFixture(t)
 	current := c.store.Snapshot()

@@ -272,14 +272,10 @@ func (a *App) checkAuthorization(ctx context.Context, vendor core.Vendor, creden
 			return result, "", errNoHealthProbeModel
 		}
 	}
-	payload, _ := json.Marshal(map[string]any{
-		"model": model, "stream": true, "max_tokens": 1,
-		"messages": []map[string]string{{"role": "user", "content": "Reply with only OK."}},
-	})
 	sink := &healthProbeSink{}
-	err := vendor.ExecuteStream(ctx, credential, &core.ExecuteRequest{
-		Model: model, Stream: true, Payload: payload, HealthCheck: true,
-	}, sink)
+	request := minimalModelRequest(model)
+	request.HealthCheck = true
+	err := vendor.ExecuteStream(ctx, credential, request, sink)
 	switch {
 	case sink.failure != nil:
 		return result, model, sink.failure
@@ -293,6 +289,14 @@ func (a *App) checkAuthorization(ctx context.Context, vendor core.Vendor, creden
 	}
 }
 
+func minimalModelRequest(model string) *core.ExecuteRequest {
+	payload, _ := json.Marshal(map[string]any{
+		"model": model, "stream": true, "max_tokens": 1,
+		"messages": []map[string]string{{"role": "user", "content": "Reply with only OK."}},
+	})
+	return &core.ExecuteRequest{Model: model, Stream: true, Payload: payload}
+}
+
 var (
 	errHealthProbeComplete = errors.New("authorization probe complete")
 	errNoHealthProbeModel  = errors.New("no enabled model for authorization check")
@@ -301,11 +305,15 @@ var (
 type healthProbeSink struct {
 	received bool
 	failure  *core.Failure
+	stop     context.CancelFunc
 }
 
 func (s *healthProbeSink) Emit(data []byte) error {
 	data = executorStreamPayload(data)
 	if s.failure = core.OpenAIExecutionError(data); s.failure != nil {
+		if s.stop != nil {
+			s.stop()
+		}
 		return s.failure
 	}
 	var chunk struct {
@@ -321,6 +329,9 @@ func (s *healthProbeSink) Emit(data []byte) error {
 		for _, choice := range chunk.Choices {
 			if choice.FinishReason != "" || choice.Delta.Content != "" || choice.Delta.Reasoning != "" {
 				s.received = true
+				if s.stop != nil {
+					s.stop()
+				}
 				return errHealthProbeComplete
 			}
 		}
@@ -363,7 +374,7 @@ func (a *App) finishAuthorizationCheck(run *healthCheckRun, target healthTarget,
 	a.setHealthLocked(target.account, row)
 	a.health.reset[target.account] = a.health.seq
 	if err == nil && model != "" {
-		a.clearHealthLocked(target.account + "." + healthDigest(model))
+		a.clearHealthLocked(state.AccountModelKey(target.account, model))
 	}
 	if row.ManualReason != "" && (previous.ManualReason == "" || previous.ManualReason == selfCheckInterrupted) {
 		a.tasks.NotifyHealthTransition("渠道需要人工恢复", target.account, row.ManualReason)
@@ -455,6 +466,11 @@ func (d adminDeps) ForgetAccountHealth(accountID string) {
 		for key := range current.ChannelHealth {
 			if key == accountID || strings.HasPrefix(key, accountID+".") {
 				delete(current.ChannelHealth, key)
+			}
+		}
+		for key := range current.ModelAvailability {
+			if strings.HasPrefix(key, accountID+".") {
+				delete(current.ModelAvailability, key)
 			}
 		}
 	})

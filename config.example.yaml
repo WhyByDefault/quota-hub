@@ -86,3 +86,6 @@ plugins:
       # notify_token_expiry_days: 3
       # 渠道软故障半开退避上限（分钟，1–10080；缺省 360）。
       # health_max_cooldown_minutes: 360
+      # 按需模型探测的单项超时（秒，1–60）和全局并发上限（1–8）。
+      # model_probe_timeout_seconds: 15
+      # model_probe_concurrency: 3
