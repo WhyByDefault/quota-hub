@@ -75,9 +75,10 @@ func (d *ExecutionDiagnostic) setOrigin(status int, code string) {
 func safeBusinessCode(code string) string {
 	// code 字段也可能装有动态标识或敏感原文，仅输出已知的协议常量。
 	switch code {
-	case "429", "1005", "3006", "3007", "3008", "3009", "3010", "3012",
+	case "429", "1001", "1005", "1008", "1210",
+		"3001", "3006", "3007", "3008", "3009", "3010", "3012",
 		"4001", "4004", "4008", "4011", "4023", "6004", "9074",
-		"11102", "11115", "11128", "11135", "11140", "14018",
+		"11102", "11115", "11128", "11135", "11140", "14018", "50110",
 		"400000", "410000", "APIG.0602", "InferHub.4004.200",
 		"model_not_found", "model_not_allowed", "model_forbidden",
 		"invalid_api_key", "rate_limit_exceeded", "insufficient_quota",

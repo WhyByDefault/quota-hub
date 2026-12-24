@@ -8,6 +8,31 @@ import (
 	"freetier2api-plugin/internal/core"
 )
 
+func TestClassifyExecutionDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, code string
+	}{
+		{"输入长度", `{"code":1210,"msg":"max_tokens invalid"}`, "1210"},
+		{"缺少参数", `{"code":3001,"msg":"missing device id"}`, "3001"},
+		{"未知业务码", `{"code":987654,"msg":"unrecognized upstream error"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			diagnostic, host := core.DiagnoseExecutionError(Classify(http.StatusBadRequest, tc.body))
+			if diagnostic.UpstreamStatus == nil || *diagnostic.UpstreamStatus != http.StatusBadRequest ||
+				host.HTTPStatus != http.StatusBadRequest {
+				t.Fatal("预期上游与宿主状态均为 HTTP 400")
+			}
+			if tc.code == "" {
+				if diagnostic.BusinessCode != nil {
+					t.Error("未知业务码应为空")
+				}
+			} else if diagnostic.BusinessCode == nil || *diagnostic.BusinessCode != tc.code {
+				t.Errorf("诊断应保留业务码 %s", tc.code)
+			}
+		})
+	}
+}
+
 func TestClassifyOrderingCaptchaBeforeAuth(t *testing.T) {
 	// 403 + captcha 文案是验证码挑战，不是凭证失效——先判 403 会把账号错杀。
 	risk := Classify(403, `{"code":3007,"msg":"captcha verify failed"}`)

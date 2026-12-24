@@ -1,7 +1,9 @@
 package minimaxcode
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"freetier2api-plugin/internal/core"
@@ -77,6 +79,42 @@ func TestClassifyKeepsUpstreamCode(t *testing.T) {
 	}
 	if got := Classify(http.StatusBadGateway, "gateway down"); got.Code != "" {
 		t.Fatalf("code = %q, want empty (must not invent one)", got.Code)
+	}
+}
+
+func TestClassifyExecutionDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, code string
+		upstreamStatus   int
+		hostStatus       int
+	}{
+		{"认证拒绝", `{"code":1001,"message":"token expired"}`, "1001", http.StatusBadRequest, http.StatusUnauthorized},
+		{"额度不足", `{"code":50110,"message":"insufficient balance"}`, "50110", http.StatusTooManyRequests, http.StatusPaymentRequired},
+		{"HTTP 限流", `{"code":1008,"message":"too many requests"}`, "1008", http.StatusTooManyRequests, http.StatusTooManyRequests},
+		{"流内限流", "1008: too many requests", "1008", 0, http.StatusTooManyRequests},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failure := Classify(tc.upstreamStatus, tc.body)
+			diagnostic, host := core.DiagnoseExecutionError(failure)
+			if tc.upstreamStatus == 0 {
+				if diagnostic.UpstreamStatus != nil {
+					t.Error("流内错误不应补造上游 HTTP 状态")
+				}
+			} else {
+				if diagnostic.UpstreamStatus == nil || *diagnostic.UpstreamStatus != tc.upstreamStatus {
+					t.Errorf("诊断应保留上游 HTTP %d", tc.upstreamStatus)
+				}
+				if want := fmt.Sprintf("[%d/%s]", tc.upstreamStatus, tc.code); !strings.Contains(failure.Error(), want) {
+					t.Errorf("分类错误应包含原始状态及业务码 %s", want)
+				}
+			}
+			if diagnostic.BusinessCode == nil || *diagnostic.BusinessCode != tc.code {
+				t.Errorf("诊断应保留业务码 %s", tc.code)
+			}
+			if host.HTTPStatus != tc.hostStatus {
+				t.Errorf("宿主 HTTP 状态为 %d，预期 %d", host.HTTPStatus, tc.hostStatus)
+			}
+		})
 	}
 }
 
