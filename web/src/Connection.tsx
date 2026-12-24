@@ -12,7 +12,6 @@ interface ConnectionProps {
   language: Language
   t: Translate
   change: (value: Selection) => void
-  refresh: () => void
   onConfirmed: (value: boolean) => void
 }
 
@@ -44,7 +43,7 @@ function ConfigPreview({ snippet, t, error, retry, busy, perform }: {
 }) {
   if (error) return <section className="panel preview row">
     <p role="alert" className="warning">{t(error)}</p>
-    <button onClick={retry}>{t(error === 'model_unavailable' ? 'refresh' : 'retry')}</button>
+    <button onClick={retry}>{t('retry')}</button>
   </section>
   if (!snippet) return <section className="panel preview muted" role="status">{t('loading')}</section>
   return <section className="panel preview">
@@ -71,65 +70,68 @@ const commonReturns = [
   ['401', 'invalid_key'], ['404', 'model_unavailable'], ['429', 'rate_limited'], ['connectionFailed', 'load_failed'],
 ] as const
 
-function VerificationGuide({ t, guide, confirmed, busy, perform }: {
-  t: Translate; guide: Snippet; confirmed: boolean; busy: boolean
+function VerificationGuide({ t, guide, error, retry, confirmed, busy, perform }: {
+  t: Translate; guide?: Snippet; error?: Failure; retry: () => void; confirmed: boolean; busy: boolean
   perform: (action: ExportAction) => void
 }) {
   return <section className="panel stack verify">
     <h2>③　{t('verifyStep')}</h2>
     <p className="muted">{t('verifyNote')}</p>
-    <div className="row">
-      <h3 id="verification-command">{t('minimalRequest')}</h3>
-      <button disabled={busy} onClick={() => perform('copyGuide')}>{t('copyCommand')}</button>
-    </div>
-    <p className="muted">{guide.instructions}</p>
-    <pre tabIndex={0} aria-labelledby="verification-command">{guide.content}</pre>
-    <h3 id="verification-response">{t('expectedReturn')}</h3>
-    <pre tabIndex={0} aria-labelledby="verification-response">{'HTTP 200\n' + JSON.stringify({
-      choices: [{ message: { role: 'assistant', content: t('exampleReply') } }],
-    }, null, 2)}</pre>
-    <h3>{t('commonReturns')}</h3>
-    <dl className="return-list">
-      {commonReturns.map(([status, hint]) => <div key={status}>
-        <dt>{status === 'connectionFailed' ? t(status) : status}</dt><dd>{t(hint)}</dd>
-      </div>)}
-    </dl>
-    <div role="status">
-      {confirmed && <span className="success">✓ {t('confirmed')}</span>}
-    </div>
-    {!confirmed && <button className="confirm" disabled={busy} onClick={() => perform('confirm')}>{t('confirmConnection')}</button>}
+    {error ? <div className="row">
+      <p role="alert" className="warning">{t(error)}</p>
+      <button onClick={retry}>{t('retry')}</button>
+    </div> : !guide ? <p className="muted" role="status">{t('loading')}</p> : <>
+      <div className="row">
+        <h3 id="verification-command">{t('minimalRequest')}</h3>
+        <button disabled={busy} onClick={() => perform('copyGuide')}>{t('copyCommand')}</button>
+      </div>
+      <p className="muted">{guide.instructions}</p>
+      <pre tabIndex={0} aria-labelledby="verification-command">{guide.content}</pre>
+      <h3 id="verification-response">{t('expectedReturn')}</h3>
+      <pre tabIndex={0} aria-labelledby="verification-response">{'HTTP 200\n' + JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: t('exampleReply') } }],
+      }, null, 2)}</pre>
+      <h3>{t('commonReturns')}</h3>
+      <dl className="return-list">
+        {commonReturns.map(([status, hint]) => <div key={status}>
+          <dt>{status === 'connectionFailed' ? t(status) : status}</dt><dd>{t(hint)}</dd>
+        </div>)}
+      </dl>
+      <div role="status">
+        {confirmed && <span className="success">✓ {t('confirmed')}</span>}
+      </div>
+      {!confirmed && <button className="confirm" disabled={busy} onClick={() => perform('confirm')}>{t('confirmConnection')}</button>}
+    </>}
   </section>
 }
 
 export function Connection(props: ConnectionProps) {
-  const { t, language, session, profile, selection, confirmed, change, refresh, onConfirmed } = props
+  const { t, language, session, profile, selection, confirmed, change, onConfirmed } = props
   const { client, model } = selection
   const [snippet, setSnippet] = useState<Snippet>()
   const [previewError, setPreviewError] = useState<Failure>()
   const [guide, setGuide] = useState<Snippet>()
-  const [busy, setBusy] = useState(false)
+  const [guideError, setGuideError] = useState<Failure>()
+  const [previewBusy, setPreviewBusy] = useState(false)
+  const [guideBusy, setGuideBusy] = useState(false)
   const [notice, setNotice] = useState<Message>()
   const [manual, setManual] = useState('')
-  const [attempt, setAttempt] = useState(0)
+  const [previewAttempt, setPreviewAttempt] = useState(0)
+  const [guideAttempt, setGuideAttempt] = useState(0)
   const fallback = useRef<HTMLTextAreaElement>(null)
-  const current = useRef<AbortController | null>(null)
+  const previewRequest = useRef<AbortController | null>(null)
+  const guideRequest = useRef<AbortController | null>(null)
   const download = useRef<string | null>(null)
   const ids = JSON.stringify(profile.models.map(item => item.id))
 
   useLayoutEffect(() => {
     const controller = new AbortController()
-    current.current = controller
+    previewRequest.current = controller
     setSnippet(undefined)
-    setBusy(false)
-    setGuide(undefined)
+    setPreviewBusy(false)
     setPreviewError(undefined)
-    setNotice(undefined)
-    setManual('')
-    Promise.all([session.preview({ client, model }, language, controller.signal),
-      session.verificationGuide(model, language, controller.signal)]).then(([preview, command]) => {
-      if (controller.signal.aborted) return
-      setSnippet(preview)
-      setGuide(command)
+    session.preview({ client, model }, language, controller.signal).then(result => {
+      if (!controller.signal.aborted) setSnippet(result)
     }, error => {
       if (!controller.signal.aborted) setPreviewError(failure(error))
     })
@@ -138,7 +140,26 @@ export function Connection(props: ConnectionProps) {
       if (download.current) URL.revokeObjectURL(download.current)
       download.current = null
     }
-  }, [session, client, model, language, ids, attempt])
+  }, [session, client, model, language, ids, previewAttempt])
+
+  useLayoutEffect(() => {
+    const controller = new AbortController()
+    guideRequest.current = controller
+    setGuide(undefined)
+    setGuideBusy(false)
+    setGuideError(undefined)
+    session.verificationGuide(model, language, controller.signal).then(result => {
+      if (!controller.signal.aborted) setGuide(result)
+    }, error => {
+      if (!controller.signal.aborted) setGuideError(failure(error))
+    })
+    return () => controller.abort()
+  }, [session, client, model, language, ids, guideAttempt])
+
+  useLayoutEffect(() => {
+    setNotice(undefined)
+    setManual('')
+  }, [session, client, model, language, ids])
 
   useEffect(() => {
     if (!notice) return
@@ -153,35 +174,29 @@ export function Connection(props: ConnectionProps) {
   }, [manual])
 
   async function perform(action: ExportAction) {
-    const signal = current.current?.signal
-    if (!signal || !snippet || busy) return
+    const forGuide = action === 'copyGuide' || action === 'confirm'
+    const signal = (forGuide ? guideRequest : previewRequest).current?.signal
+    const displayed = forGuide ? guide : snippet
+    const setBusy = forGuide ? setGuideBusy : setPreviewBusy
+    const setResult = forGuide ? setGuide : setSnippet
+    const setError = forGuide ? setGuideError : setPreviewError
+    if (!signal || !displayed || (forGuide ? guideBusy : previewBusy)) return
     setManual('')
     setNotice(undefined)
     setBusy(true)
     try {
       // 使用前重新鉴权。若模型集合改变，先更新可见预览，不复制用户尚未核对的内容。
-      if ((action === 'copyGuide' || action === 'confirm') && guide) {
-        const freshGuide = await session.verificationGuide(model, language, signal)
-        if (signal.aborted) return
-        if (freshGuide.content !== guide.content) {
-          setGuide(freshGuide)
-          setNotice('newPreview')
-          onConfirmed(false)
-          return
-        }
-        if (action === 'confirm') {
-          onConfirmed(true)
-          return
-        }
-        await copy(freshGuide.content, signal)
-        return
-      }
-      const fresh = await session.preview(selection, language, signal)
+      const fresh = await (forGuide ? session.verificationGuide(model, language, signal)
+        : session.preview(selection, language, signal))
       if (signal.aborted) return
-      if (fresh.content !== snippet.content) {
-        setSnippet(fresh)
+      if (fresh.content !== displayed.content) {
+        setResult(fresh)
         setNotice('newPreview')
         onConfirmed(false)
+        return
+      }
+      if (action === 'confirm') {
+        onConfirmed(true)
         return
       }
       if (action === 'download') {
@@ -204,10 +219,9 @@ export function Connection(props: ConnectionProps) {
       await copy(value, signal)
     } catch (error) {
       if (!signal.aborted) {
-        setSnippet(undefined)
-        setGuide(undefined)
-        setPreviewError(failure(error))
-        onConfirmed(false)
+        setResult(undefined)
+        setError(failure(error))
+        if (forGuide) onConfirmed(false)
       }
     } finally {
       if (!signal.aborted) setBusy(false)
@@ -232,16 +246,17 @@ export function Connection(props: ConnectionProps) {
         <div className="row"><span className="muted">{t('credential')}</span>
           <span className="success">✓ {t('active')}</span></div>
         <div className="row"><code aria-label={t('base')}>{profile.base_url}</code>
-          <button className="link" disabled={!!busy || !snippet} onClick={() => perform('address')}>{t('copyAddress')}</button></div>
+          <button className="link" disabled={previewBusy || !snippet} onClick={() => perform('address')}>{t('copyAddress')}</button></div>
       </div>
     </section>
     <ConfigPreview key={snippet?.content} snippet={snippet} t={t} error={previewError}
-      busy={!!busy} perform={perform} retry={() => previewError === 'model_unavailable' ? refresh() : setAttempt(v => v + 1)} />
+      busy={previewBusy} perform={perform} retry={() => setPreviewAttempt(v => v + 1)} />
     {manual && <label className="stack panel manual">
       <span role="status">{t('manual')}</span>
       <textarea value={manual} ref={fallback} readOnly onFocus={event => event.target.select()} />
     </label>}
-    {snippet && guide && <VerificationGuide t={t} guide={guide} confirmed={confirmed} busy={busy} perform={perform} />}
+    <VerificationGuide t={t} guide={guide} error={guideError} retry={() => setGuideAttempt(v => v + 1)}
+      confirmed={confirmed} busy={guideBusy} perform={perform} />
     {notice && <div className="toast" role="status">{t(notice)}</div>}
   </div>
 }

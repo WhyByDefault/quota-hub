@@ -144,7 +144,7 @@ function Workspace(props: LocaleProps & { session: Session; logout: () => void }
         <button className="primary" onClick={() => refresh()}>{t('refresh')}</button></div>
     </section>
     if (page === 'connect') return <Connection session={session} profile={profile} selection={selection}
-      language={props.language} t={t} change={change} refresh={() => refresh()} confirmed={confirmedNow}
+      language={props.language} t={t} change={change} confirmed={confirmedNow}
       onConfirmed={value => { setChoice(selection); setConfirmed(value) }} />
     return <>
       {page === 'overview' && (confirmedNow ? <section className="panel stack">
