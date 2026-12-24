@@ -7,10 +7,16 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"freetier2api-plugin/cpasdk/pluginabi"
 	"freetier2api-plugin/cpasdk/pluginapi"
+	"freetier2api-plugin/internal/admin"
 	"freetier2api-plugin/internal/core"
+	"freetier2api-plugin/internal/hostbridge"
 	"freetier2api-plugin/internal/state"
 )
 
@@ -124,5 +130,130 @@ func TestModelProbeRateLimitOnlyCoolsAccount(t *testing.T) {
 	}
 	if _, err := app.beginHealthAttempt(target); err == nil {
 		t.Fatal("重复使用半开名额")
+	}
+}
+
+type modelProbeTestVendor struct {
+	healthTestVendor
+	returning atomic.Bool
+}
+
+func (v *modelProbeTestVendor) ExecuteStream(context.Context, *core.Credential, *core.ExecuteRequest, core.StreamSink) error {
+	v.returning.Store(true)
+	return &core.Failure{Kind: core.FailureKindRateLimit, Status: http.StatusTooManyRequests,
+		Code: "private-fixture-code", Msg: "private-fixture-message"}
+}
+
+func TestModelProbeCompletionAndCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		pauseAt     int32
+		cancelBatch bool
+	}{
+		{"批次取消先到", 1, true},
+		{"完成判定先于后台取消", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vendor := &modelProbeTestVendor{}
+			var clockReads atomic.Int32
+			paused, resume := make(chan struct{}), make(chan struct{})
+			now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+			a := MustNew(Options{Now: func() time.Time {
+				// 上游返回后，第一次时钟读取生成证据，第二次计算下一轮冷却。
+				if vendor.returning.Load() && clockReads.Add(1) == tc.pauseAt {
+					close(paused)
+					<-resume
+				}
+				return now
+			}})
+			a.store.Configure(t.TempDir())
+			t.Cleanup(a.store.Flush)
+			if err := a.registry.Register(vendor); err != nil {
+				t.Fatal(err)
+			}
+
+			const file, model = "autoclawcn-probe", "fixture-one"
+			entry := core.HostAuth{ID: file, Name: file + ".json", AuthIndex: "fixture-index", Provider: providerKey, Status: "active"}
+			hostbridge.Configure(func(_, method string, _ any) (json.RawMessage, error) {
+				switch method {
+				case pluginabi.MethodHostAuthList:
+					return json.Marshal([]core.HostAuth{entry})
+				case pluginabi.MethodHostAuthGet:
+					return json.Marshal(pluginapi.HostAuthGetResponse{JSON: []byte(`{"vendor":"autoclawcn","token":"offline-fixture"}`)})
+				case pluginabi.MethodHostAuthModels:
+					return json.Marshal(pluginapi.HostAuthModelsResponse{Credentials: []pluginapi.HostAuthModels{
+						{ID: entry.ID, AuthIndex: entry.AuthIndex, Provider: entry.Provider, Models: []string{model}},
+					}})
+				default:
+					return nil, errors.New("unexpected callback")
+				}
+			})
+			t.Cleanup(func() { hostbridge.Configure(nil) })
+			target := healthTargetFor(vendor.ID(), file, "", model)
+			a.MutateState(func(current *state.State) {
+				current.ChannelHealth = map[string]state.ChannelHealth{
+					target.account: {VendorID: vendor.ID(), Stage: 1, NextProbeAt: &now},
+				}
+			})
+			ctx, stop := context.WithCancel(t.Context())
+			a.backgroundCtx = ctx
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				a.runModelProbes(ctx)
+			}()
+			t.Cleanup(func() {
+				stop()
+				<-stopped
+			})
+			release := sync.OnceFunc(func() { close(resume) })
+			t.Cleanup(release)
+
+			deps := adminDeps{app: a}
+			batch, err := deps.StartModelProbe(t.Context(), []admin.ModelTarget{{AccountID: target.account, ModelID: model}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-paused:
+			case <-time.After(5 * time.Second):
+				t.Fatal("探测未到达预期时序")
+			}
+			if tc.cancelBatch {
+				batch, err = deps.ModelProbe(batch.ID, true)
+				if err != nil || batch.Status != "canceling" {
+					t.Fatalf("运行中的探测未进入取消状态：%s，%v", batch.Status, err)
+				}
+			}
+			stop()
+			release()
+			<-stopped
+
+			batch, err = deps.ModelProbe(batch.ID, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := batch.Items[0]
+			health := a.store.HealthRecords(target.account)[target.account]
+			evidence := a.store.LastModelProbe(target.model)
+			if tc.cancelBatch {
+				if batch.Status != "canceled" || item.Status != "canceled" || item.Evidence != nil || evidence != nil ||
+					health.Stage != 1 || health.NextProbeAt == nil || !health.NextProbeAt.Equal(now) {
+					t.Fatal("取消的探测修改了冷却或保留了证据")
+				}
+				attempt, err := a.beginHealthAttempt(target)
+				if err != nil || attempt.probe != target.account {
+					t.Fatal("取消后未归还半开名额", err)
+				}
+				a.finishHealthAttempt(attempt, core.ExecutionDiagnostic{}, nil, true)
+				return
+			}
+			if batch.Status != "completed" || item.Status != "completed" || item.Evidence == nil ||
+				evidence == nil || evidence.RequestID == "" || evidence.RequestID != item.Evidence.RequestID ||
+				evidence.Result != "rate_limited" || evidence.UpstreamCode != nil || evidence.Action != "wait_cooldown" ||
+				health.Stage != 2 || health.NextProbeAt == nil || !health.NextProbeAt.Equal(now.Add(15*time.Minute)) {
+				t.Fatalf("已生效的冷却缺少对应的脱敏证据：批次 %s，项目 %s，冷却阶段 %d", batch.Status, item.Status, health.Stage)
+			}
+		})
 	}
 }

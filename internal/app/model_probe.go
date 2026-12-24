@@ -52,9 +52,13 @@ type modelProbeWork struct {
 }
 
 type modelProbeDone struct {
-	work     modelProbeWork
-	evidence *state.ModelProbeEvidence
-	skip     string
+	work           modelProbeWork
+	attempt        healthAttempt
+	evidence       *state.ModelProbeEvidence
+	diagnostic     core.ExecutionDiagnostic
+	failure        *core.PluginError
+	fileID, authID string
+	skip           string
 }
 
 func probeError(status int, code string) *core.PluginError {
@@ -154,16 +158,16 @@ func (r *modelProbeRuntime) cancelQueued(now time.Time) {
 		if work.batch.ctx.Err() == nil {
 			return false
 		}
-		r.finish(modelProbeDone{work: work}, now)
+		r.finish(modelProbeDone{work: work}, true, now)
 		return true
 	})
 }
 
-func (r *modelProbeRuntime) finish(done modelProbeDone, now time.Time) {
+func (r *modelProbeRuntime) finish(done modelProbeDone, canceled bool, now time.Time) {
 	batch := done.work.batch
 	item := &batch.view.Items[done.work.index]
 	switch {
-	case batch.ctx.Err() != nil:
+	case canceled:
 		item.Status = "canceled"
 	case done.skip != "":
 		item.Status, item.Reason = "skipped", done.skip
@@ -176,7 +180,7 @@ func (r *modelProbeRuntime) finish(done modelProbeDone, now time.Time) {
 		return
 	}
 	batch.view.Status = "completed"
-	if batch.ctx.Err() != nil {
+	if canceled {
 		batch.view.Status = "canceled"
 	}
 	finished := now.UTC()
@@ -207,10 +211,7 @@ func (a *App) runModelProbes(ctx context.Context) {
 			work.batch.view.Status = "running"
 			work.batch.view.Items[work.index].Status = "running"
 			running++
-			go func() {
-				evidence, skip := a.probeModel(work)
-				done <- modelProbeDone{work: work, evidence: evidence, skip: skip}
-			}()
+			go func() { done <- a.probeModel(work) }()
 		}
 		runtime.mu.Unlock()
 		if ctx.Err() != nil && running == 0 {
@@ -218,26 +219,45 @@ func (a *App) runModelProbes(ctx context.Context) {
 		}
 		select {
 		case completed := <-done:
-			runtime.mu.Lock()
-			if completed.evidence != nil && completed.work.batch.ctx.Err() == nil && a.Config().StateDir == completed.work.batch.stateDir {
-				a.store.Mutate(func(current *state.State) {
-					key := completed.work.target.health.model
-					row := current.ModelAvailability[key]
-					row.LastProbe = completed.evidence
-					if current.ModelAvailability == nil {
-						current.ModelAvailability = make(map[string]state.ModelAvailability)
-					}
-					current.ModelAvailability[key] = row
-				})
-			}
-			runtime.finish(completed, a.now())
-			runtime.mu.Unlock()
+			a.finishModelProbe(completed)
 			running--
 		case <-runtime.wake:
 		case <-stopping:
 			stopping = nil
 		}
 	}
+}
+
+func (a *App) finishModelProbe(done modelProbeDone) {
+	runtime := &a.modelProbes
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	// 在批次锁内裁定完成和取消。后台取消也只检查一次，避免提交证据后改判。
+	canceled := done.work.batch.ctx.Err() != nil
+	target := done.work.target.health
+	if done.evidence != nil && a.Config().StateDir != done.work.batch.stateDir {
+		done.evidence, done.skip = nil, "configuration_changed"
+	}
+	evidence := done.evidence
+	if !canceled && evidence != nil {
+		if done.failure == nil {
+			evidence.RequestID = admin.NewDiagnosticID()
+			logger.Info("模型探测完成 request_id=%s vendor_id=%s result=%s", evidence.RequestID, target.vendor, evidence.Result)
+		} else {
+			evidence.RequestID = a.admin.RecordUpstreamError(target.vendor, done.fileID, done.authID, evidence.ProbedAt, done.diagnostic)
+		}
+		// 先写入脱敏证据，再让健康变化生效。
+		a.store.Mutate(func(current *state.State) {
+			if current.ModelAvailability == nil {
+				current.ModelAvailability = make(map[string]state.ModelAvailability)
+			}
+			row := current.ModelAvailability[target.model]
+			row.LastProbe = evidence
+			current.ModelAvailability[target.model] = row
+		})
+	}
+	a.finishHealthAttempt(done.attempt, done.diagnostic, done.failure, canceled || evidence == nil)
+	runtime.finish(done, canceled, a.now())
 }
 
 // currentProbeAccount 在排队之后复核 CPA 归属、状态、凭证与发布目录。
@@ -278,25 +298,25 @@ func (a *App) currentProbeAccount(ctx context.Context, target probeTarget) (auth
 
 var errProbeAdmission = errors.New("model probe admission closed")
 
-func (a *App) probeModel(work modelProbeWork) (*state.ModelProbeEvidence, string) {
+func (a *App) probeModel(work modelProbeWork) modelProbeDone {
 	cfg := a.Config()
 	ctx, cancel := context.WithTimeout(work.batch.ctx, time.Duration(cfg.ModelProbeTimeoutSeconds)*time.Second)
 	defer cancel()
 	target := work.target
 	if cfg.StateDir != work.batch.stateDir {
-		return nil, "configuration_changed"
+		return modelProbeDone{work: work, skip: "configuration_changed"}
 	}
 	account, skip := a.currentProbeAccount(ctx, target)
 	if skip != "" {
-		return nil, skip
+		return modelProbeDone{work: work, skip: skip}
 	}
 	last := a.store.LastModelProbe(target.health.model)
 	if last != nil && (last.Result == "unknown" || last.Result == "timeout") && a.now().Before(last.ProbedAt.Add(modelProbeBackoff)) {
-		return nil, "probe_backoff"
+		return modelProbeDone{work: work, skip: "probe_backoff"}
 	}
 	attempt, err := a.beginHealthAttempt(target.health)
 	if err != nil {
-		return nil, "health_blocked"
+		return modelProbeDone{work: work, skip: "health_blocked"}
 	}
 	var denied atomic.Bool
 	admit := func() error {
@@ -312,8 +332,7 @@ func (a *App) probeModel(work modelProbeWork) (*state.ModelProbeEvidence, string
 		return nil
 	}
 	if err := admit(); err != nil {
-		a.finishHealthAttempt(attempt, core.ExecutionDiagnostic{}, nil, true)
-		return nil, "health_blocked"
+		return modelProbeDone{work: work, attempt: attempt, skip: "health_blocked"}
 	}
 	// 在宿主 HTTP 槽位上复核健康状态，并让取消延伸到建流阶段。
 	streamCtx, stop := context.WithCancel(hostbridge.WithCancelableHTTP(hostbridge.WithHTTPAdmission(ctx, admit)))
@@ -324,20 +343,16 @@ func (a *App) probeModel(work modelProbeWork) (*state.ModelProbeEvidence, string
 	start := time.Now()
 	err = account.Vendor.ExecuteStream(streamCtx, account.Credential, request, sink)
 	switch {
-	case work.batch.ctx.Err() != nil || a.Config().StateDir != work.batch.stateDir:
-		a.finishHealthAttempt(attempt, core.ExecutionDiagnostic{}, nil, true)
-		return nil, "configuration_changed"
+	case a.Config().StateDir != work.batch.stateDir:
+		return modelProbeDone{work: work, attempt: attempt, skip: "configuration_changed"}
 	case denied.Load():
-		a.finishHealthAttempt(attempt, core.ExecutionDiagnostic{}, nil, true)
-		return nil, "health_blocked"
+		return modelProbeDone{work: work, attempt: attempt, skip: "health_blocked"}
 	}
 	at := a.now().UTC()
 	evidence := &state.ModelProbeEvidence{ProbedAt: at, DurationMS: time.Since(start).Milliseconds()}
 	if sink.received && sink.failure == nil {
-		a.finishHealthAttempt(attempt, core.ExecutionDiagnostic{}, nil, false)
-		evidence.Result, evidence.Action, evidence.RequestID = "available", "none", admin.NewDiagnosticID()
-		logger.Info("模型探测完成 request_id=%s vendor_id=%s result=%s", evidence.RequestID, target.health.vendor, evidence.Result)
-		return evidence, ""
+		evidence.Result, evidence.Action = "available", "none"
+		return modelProbeDone{work: work, attempt: attempt, evidence: evidence}
 	}
 	if sink.failure != nil {
 		err = sink.failure
@@ -346,11 +361,12 @@ func (a *App) probeModel(work modelProbeWork) (*state.ModelProbeEvidence, string
 		err = errors.New("empty model probe response")
 	}
 	result, diagnostic, failure := classifyModelProbe(ctx, err)
-	a.finishHealthAttempt(attempt, diagnostic, failure, false)
 	evidence.Result, evidence.Action = result, diagnostic.Action
 	evidence.UpstreamStatus, evidence.UpstreamCode = diagnostic.UpstreamStatus, diagnostic.BusinessCode
-	evidence.RequestID = a.admin.RecordUpstreamError(target.health.vendor, account.Credential.FileIDValue(), account.Entry.ID, at, diagnostic)
-	return evidence, ""
+	return modelProbeDone{
+		work: work, attempt: attempt, evidence: evidence, diagnostic: diagnostic, failure: failure,
+		fileID: account.Credential.FileIDValue(), authID: account.Entry.ID,
+	}
 }
 
 func classifyModelProbe(ctx context.Context, err error) (string, core.ExecutionDiagnostic, *core.PluginError) {
