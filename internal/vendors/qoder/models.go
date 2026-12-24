@@ -7,6 +7,7 @@ package qoder
 // 并不存在的目录。拉不到就返回空清单，由控制台提示「刷新模型」。
 
 import (
+	"context"
 	"strings"
 	"sync"
 
@@ -24,8 +25,9 @@ import (
 // 清单的 {key, display_name} 配对里。写死一张表意味着上游每换一个模型就要
 // 改代码，而且容易把两个不同模型误绑到同一个名字；从清单推导则天然跟随上游。
 type modelIndex struct {
-	mu     sync.RWMutex
-	byName map[string]string
+	mu       sync.RWMutex
+	byName   map[string]string
+	freeKeys map[string]map[string]string
 }
 
 // replace 用一批上游模型条目重建索引，返回「上游 key → 对外 ID」。
@@ -87,4 +89,35 @@ func canonicalModelID(displayName, key string) string {
 		slug = strings.ToLower(strings.TrimSpace(key))
 	}
 	return slug
+}
+
+func (i *modelIndex) replaceFreeKeys(fileID string, models []Model, slugByKey map[string]string) {
+	if fileID == "" {
+		return
+	}
+	keys := make(map[string]string)
+	for _, model := range models {
+		key := strings.TrimSpace(model.Key)
+		if slug := slugByKey[key]; slug != "" && model.catalogRate == "0" {
+			keys[slug] = key
+		}
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.freeKeys == nil {
+		i.freeKeys = make(map[string]map[string]string)
+	}
+	i.freeKeys[fileID] = keys
+}
+
+type freePoolFileKey struct{}
+
+func (i *modelIndex) freeKey(ctx context.Context, name string) string {
+	if i == nil {
+		return ""
+	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	fileID, _ := ctx.Value(freePoolFileKey{}).(string)
+	return i.freeKeys[fileID][strings.ToLower(strings.TrimSpace(name))]
 }

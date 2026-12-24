@@ -7,6 +7,7 @@ import os
 import ssl
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -36,7 +37,7 @@ class TraeHandler(BaseHTTPRequestHandler):
                 "config_name": "fixture-trae",
                 "config_switch": True,
                 "model_detail_list": [{"model_name": "fixture-trae__dev"}],
-                "display_contact_config": {"consumption_rate": {"data": {"rate": 0}}},
+                "display_contact_config": {"consumption_rate": {"data": self.server.billing}},
             }]}
             self.reply("application/json", json.dumps(catalog))
         elif self.path == "/api/ide/v2/llm_raw_chat":
@@ -48,6 +49,9 @@ class TraeHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
+            if self.server.business_code is None:
+                self.wfile.write(b'event: output\ndata: {"response":"fixture-free"}\n\nevent: done\ndata: {"finish_reason":"stop"}\n\n')
+                return
             if self.server.partial:
                 self.wfile.write(b'event: output\ndata: {"response":"fixture-partial"}\n\n')
                 self.wfile.flush()
@@ -78,6 +82,7 @@ def start_trae():
     server = ThreadingHTTPServer(("127.0.0.1", 443), TraeHandler)
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     server.lock = threading.Lock()
+    server.billing = {"rate": 0}
     server.release_error = threading.Event()
     return server
 
@@ -228,6 +233,132 @@ def verify_half_open(trae, healthy):
     print("PASS: CPA 混池在冷却到期后放行半开试探并在失败时拉长退避")
 
 
+FREE_STATUS = "/v0/management/plugins/freetier/models/free-pools"
+REFRESH = "/v0/management/plugins/freetier/models/refresh"
+
+
+class AlertHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.deliveries.append(body)
+        self.send_response(500 if self.server.fail else 200)
+        self.end_headers()
+
+
+def verify_free_pool(trae, healthy):
+    prepare_fixture(healthy.server_port)
+    trae.calls = 0
+    trae.business_code = None
+    trae.billing = {"rate": 0}
+    aliases = (POOL, "fixture-free-secondary")
+    with ThreadingHTTPServer(("127.0.0.1", 0), AlertHandler) as alerts:
+        alerts.deliveries = []
+        alerts.fail = True
+        threading.Thread(target=alerts.serve_forever, daemon=True).start()
+        with Path("config.yaml").open("a", encoding="utf-8") as config:
+            config.write(f"""\
+      free_pool_aliases:
+        - {POOL}
+        - "fixture-free-secondary=traecn:fixture-trae"
+      notify_webhook_type: generic
+      notify_webhook_url: "http://127.0.0.1:{alerts.server_port}/alerts"
+api-keys:
+  openai-compatibility:
+    - name: "paid-fixture"
+      base-url: "http://127.0.0.1:{healthy.server_port}/fixture-native/v1"
+      keys:
+        - api-key: "offline-native-fixture"
+      models:
+        - name: "paid-upstream-model"
+          alias: "{POOL}"
+        - name: "ordinary-upstream-model"
+          alias: "ordinary-native-fixture"
+""")
+
+        def snapshot():
+            status, cache, data = http_request("GET", FREE_STATUS, ADMIN_KEY)
+            assert (status, cache) == (200, "no-store")
+            document = json.loads(data)
+            assert document["schema_version"] == 1
+            return document
+
+        def request(model, stream=False):
+            return http_request("POST", CHAT_PATH, NATIVE_KEY, {
+                "model": model, "stream": stream, "messages": [{"role": "user", "content": "fixture"}],
+            })
+
+        def refresh(rate):
+            trae.billing = {} if rate is None else {"rate": rate}
+            status, _, raw = http_request("POST", REFRESH, ADMIN_KEY)
+            assert status == 200, (status, raw)
+
+        def wait_deliveries(count):
+            deadline = time.monotonic() + 5
+            while len(alerts.deliveries) < count and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert len(alerts.deliveries) == count
+
+        def assert_empty():
+            before = (trae.calls, healthy.chat_count())
+            for alias in aliases:
+                for stream in (False, True):
+                    status, _, raw = request(alias, stream)
+                    assert status == 503 and json.loads(raw)["error"]["code"] == "free_pool_empty", (status, raw)
+            assert (trae.calls, healthy.chat_count()) == before
+
+        with running_host(aliases + ("ordinary-native-fixture",)):
+            # 原生普通别名可出站。即使模拟原生地址返回 404，也必须实际收到请求。
+            before = healthy.chat_count()
+            request("ordinary-native-fixture")
+            assert healthy.chat_count() == before + 1
+            before = healthy.chat_count()
+            for alias in aliases:
+                status, _, raw = request(alias)
+                assert status == 200 and b"fixture-free" in raw, (status, raw)
+            assert healthy.chat_count() == before and trae.calls == 2
+            assert snapshot()["audit"] == []
+            for key in (None, NATIVE_KEY):
+                status, _, _ = http_request("GET", FREE_STATUS, key)
+                assert status in (401, 403)
+                snapshot()
+            refresh(0.25)
+            assert_empty()
+            wait_deliveries(2)
+            assert all(alias.encode() in alerts.deliveries[0] for alias in aliases)
+            document = snapshot()
+            assert [row["reason"] for row in document["audit"]] == ["rate_nonzero"]
+            assert all(not pool["members"] for pool in document["pools"])
+            assert set(document["audit"][0]["empty_aliases"]) == set(aliases)
+            for _ in range(2):
+                refresh(0.25)
+            wait_deliveries(2)
+            status, _, raw = request("traecn-fixture-trae")
+            assert status == 200 and b"fixture-free" in raw
+            assert healthy.chat_count() == before
+
+        with running_host(aliases):
+            assert_empty()
+            assert [row["reason"] for row in snapshot()["audit"]] == ["rate_nonzero"]
+            wait_deliveries(2)
+            alerts.fail = False
+            refresh("0×")
+            status, _, raw = request(POOL, stream=True)
+            assert status == 200 and b"fixture-free" in raw, (status, raw)
+            refresh(None)
+            assert_empty()
+            wait_deliveries(3)
+            refresh("低")
+            assert_empty()
+            wait_deliveries(3)
+            assert [row["reason"] for row in snapshot()["audit"]] == [
+                "rate_unknown", "rate_restored", "rate_nonzero",
+            ]
+    print("PASS: CPA 纯免费池明确零倍率、付费和未知摘除、通知重试和去重、重启与恢复")
+
+
 if __name__ == "__main__":
     with start_trae() as trae, Upstream() as healthy:
         healthy.release_stream.set()
@@ -240,3 +371,4 @@ if __name__ == "__main__":
         verify(trae, healthy, stream=False, business_code=1005)
         verify(trae, healthy, stream=True, partial=True, business_code=1005)
         verify_half_open(trae, healthy)
+        verify_free_pool(trae, healthy)

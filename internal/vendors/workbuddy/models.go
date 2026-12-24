@@ -50,7 +50,8 @@ type ModelInfo struct {
 	// DefaultEffort 是默认档位。
 	DefaultEffort string
 	// Credits 是积分倍率（形如 "x0.05"）。
-	Credits string
+	Credits     string
+	catalogRate string
 	// SupportsImages 表示是否支持图片输入。
 	SupportsImages bool
 	// SupportsToolCall 表示是否支持工具调用。
@@ -101,23 +102,23 @@ func loadSeed() catalogSeed {
 // 字段覆盖 CN 与 global 两种形态：global 会用 modelId/model 作为
 // id 的宽松回退键，CN 目录不下发这两个字段。
 type dynModelEntry struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	ModelID         string   `json:"modelId"`
-	Model           string   `json:"model"`
-	Description     string   `json:"descriptionZh"`
-	Credits         string   `json:"credits"`
-	Tags            []string `json:"tags"`
-	Vendor          string   `json:"vendor"`
-	IsDefault       bool     `json:"isDefault"`
-	MaxInputTokens  int64    `json:"maxInputTokens"`
-	MaxOutputTokens int64    `json:"maxOutputTokens"`
-	MaxAllowedSize  int64    `json:"maxAllowedSize"`
-	Disabled        bool     `json:"disabled"`
-	SupportsImages  bool     `json:"supportsImages"`
-	SupportsReason  bool     `json:"supportsReasoning"`
-	SupportsTool    bool     `json:"supportsToolCall"`
-	OnlyReasoning   bool     `json:"onlyReasoning"`
+	ID              string          `json:"id"`
+	Name            string          `json:"name"`
+	ModelID         string          `json:"modelId"`
+	Model           string          `json:"model"`
+	Description     string          `json:"descriptionZh"`
+	Credits         json.RawMessage `json:"credits"`
+	Tags            []string        `json:"tags"`
+	Vendor          string          `json:"vendor"`
+	IsDefault       bool            `json:"isDefault"`
+	MaxInputTokens  int64           `json:"maxInputTokens"`
+	MaxOutputTokens int64           `json:"maxOutputTokens"`
+	MaxAllowedSize  int64           `json:"maxAllowedSize"`
+	Disabled        bool            `json:"disabled"`
+	SupportsImages  bool            `json:"supportsImages"`
+	SupportsReason  bool            `json:"supportsReasoning"`
+	SupportsTool    bool            `json:"supportsToolCall"`
+	OnlyReasoning   bool            `json:"onlyReasoning"`
 	Reasoning       struct {
 		Effort             string   `json:"effort"`
 		Summary            string   `json:"summary"`
@@ -158,7 +159,8 @@ func (e dynModelEntry) toModelInfo() ModelInfo {
 		MaxTokens:          e.MaxOutputTokens,
 		Efforts:            normalizeEfforts(e.Reasoning.SupportedEfforts),
 		DefaultEffort:      core.FirstNonEmpty(e.Reasoning.DefaultEffort, e.Reasoning.Effort),
-		Credits:            strings.TrimSpace(e.Credits),
+		Credits:            core.CatalogRateText(e.Credits),
+		catalogRate:        core.CatalogRateText(e.Credits),
 		SupportsImages:     e.SupportsImages,
 		SupportsToolCall:   e.SupportsTool,
 		SupportsReasoning:  e.SupportsReason,
@@ -226,7 +228,7 @@ func (c *Client) FetchModels(region Region) ([]ModelInfo, error) {
 	rt.modelMu.Unlock()
 
 	if hasCache && len(entry.models) > 0 {
-		if time.Since(entry.fetchedAt) < modelCacheTTL {
+		if time.Since(entry.fetchedAt) < modelCacheTTL && !entry.fetchedAt.Before(core.CatalogRateCutoff(c.opts.Context)) {
 			return rt.filterBlockedModels(region, entry.models), nil
 		}
 		// Do not retry repeatedly, but also do not report the expired cache as live.
@@ -620,6 +622,11 @@ func (c *Client) fetchModelsFromUpstream(region Region) ([]ModelInfo, error) {
 		}
 	}
 
+	rates := make(map[string]string)
+	for _, model := range primaryModels {
+		id := strings.ToLower(model.ID)
+		rates[id] = core.MergeCatalogRate(rates, id, model.catalogRate)
+	}
 	merged := dedupeModels(primaryModels)
 	// 企业端点只补 v3 没有的 id（不覆盖已有字段）。
 	for _, model := range fallbackModels {
@@ -632,6 +639,12 @@ func (c *Client) fetchModelsFromUpstream(region Region) ([]ModelInfo, error) {
 			return nil, fmt.Errorf("probe models for %s: %w", region, firstErr)
 		}
 		return nil, fmt.Errorf("probe models for %s: no models returned", region)
+	}
+
+	for i := range merged {
+		if rate, ok := rates[strings.ToLower(merged[i].ID)]; ok {
+			merged[i].catalogRate = rate
+		}
 	}
 
 	merged = filterChatModels(merged)
@@ -700,6 +713,7 @@ func (c *Client) probeV3Config(region Region, userAgent string) ([]ModelInfo, er
 			trial.ID = trialID
 			trial.Name = trialID
 			trial.Credits = ""
+			trial.catalogRate = ""
 		}
 		models = append(models, trial)
 	}

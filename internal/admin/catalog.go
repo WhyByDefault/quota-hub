@@ -27,9 +27,10 @@ import (
 
 // ModelSettings 是模型层关心的全局配置快照。
 type ModelSettings struct {
-	EnabledRealms  []string
-	ExtraModels    []string
-	DisabledModels []string
+	EnabledRealms   []string
+	FreePoolAliases []string
+	ExtraModels     []string
+	DisabledModels  []string
 	// ContextWindowFor 返回额外模型的上下文窗口兜底（缺省 0 表示不填）。
 	ContextWindowFor func(modelID string) int64
 }
@@ -44,7 +45,8 @@ type Catalog struct {
 	disabled map[string]bool
 	aliases  map[string]string
 	// cached 是各供应商最近一次拿到的**官方 ID** 清单（控制台回读用）。
-	cached map[string]cachedVendor
+	cached    map[string]cachedVendor
+	freePools freePoolCatalog
 
 	// probing 记录正在进行中的按供应商探测（singleflight）。
 	// probeMu 保护它；probeAt 是上次探测时间，用于 TTL 内不重复打上游。
@@ -89,15 +91,16 @@ type cachedVendor struct {
 // New 创建 Catalog。
 func NewCatalog(store *state.Store, registry *core.Registry) *Catalog {
 	return &Catalog{
-		store:    store,
-		registry: registry,
-		disabled: map[string]bool{},
-		aliases:  map[string]string{},
-		cached:   map[string]cachedVendor{},
-		probing:  map[string]chan struct{}{},
-		probeAt:  map[string]time.Time{},
-		sweeps:   map[string]*probeSweep{},
-		probeSem: make(chan struct{}, modelSweepConcurrency),
+		store:     store,
+		registry:  registry,
+		disabled:  map[string]bool{},
+		aliases:   map[string]string{},
+		cached:    map[string]cachedVendor{},
+		probing:   map[string]chan struct{}{},
+		probeAt:   map[string]time.Time{},
+		sweeps:    map[string]*probeSweep{},
+		probeSem:  make(chan struct{}, modelSweepConcurrency),
+		freePools: freePoolCatalog{live: make(map[catalogRateScope]map[string]string), probes: make(map[string]chan struct{}), invalidated: make(map[string]map[string]time.Time), failedAt: make(map[string]time.Time), now: time.Now},
 	}
 }
 
@@ -109,12 +112,14 @@ func (c *Catalog) Configure(settings ModelSettings) {
 	snap.EnabledRealms = append([]string(nil), settings.EnabledRealms...)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	snap.FreePoolAliases = slices.Clone(settings.FreePoolAliases)
 	c.settings = snap
 	var disabled []string
 	if c.store != nil {
 		disabled = c.store.Snapshot().DisabledModels
 	}
 	c.disabled = c.disabledSetLocked(disabled)
+	c.reloadFreePoolsLocked()
 }
 
 // ReloadFromState 用状态快照重算禁用集合与别名表。
@@ -125,8 +130,8 @@ func (c *Catalog) ReloadFromState(snapshot state.State) {
 }
 
 func (c *Catalog) reloadModelSettingsLocked(snapshot state.State) {
-	c.reloadAliasesLocked(snapshot.ModelAliases)
 	c.disabled = c.disabledSetLocked(snapshot.DisabledModels)
+	c.reloadAliasesLocked(snapshot.ModelAliases)
 }
 
 // RefreshFromState 直接读取存储快照并重算。
@@ -352,48 +357,22 @@ func (c *Catalog) ClearRestartPending() {
 func (c *Catalog) CacheStatic(vendorID string, models []pluginapi.ModelInfo) {
 	c.mu.Lock()
 	c.cached[vendorID] = cachedVendor{models: append([]pluginapi.ModelInfo(nil), models...)}
+	for scope := range c.freePools.live {
+		if scope.vendor == vendorID {
+			delete(c.freePools.live, scope)
+		}
+	}
 	c.mu.Unlock()
 }
 
-// CacheProbedModels 记录一次探测得到的官方清单（含倍率）并落盘。
-//
-// 探测失败（上游抖动、凭证暂不可用、免费层改名导致过滤后为空）与「模型真的
-// 全部下线」在回包上无法区分，而前者远比后者常见：一次瞬时 401 让整家供应商
-// 从控制台消失，是实际发生过的事故。因此空结果只记日志、不动缓存。
-//
-// 落盘后插件重载（宿主重启/重装）可由 LoadCachedState 回灌，控制台不必再等
-// 一轮上游探测。批量探测（StaticModels / RefreshFromUpstream）改用 cacheProbed，
-// 在整轮结束时统一落盘一次。
-//
-// 返回是否写入了缓存。
+// CacheProbedModels 记录展示缓存。缺少同一轮目录的计费证据，不能用于纯免费准入。
 func (c *Catalog) CacheProbedModels(vendorID string, models []pluginapi.ModelInfo) bool {
-	if !c.cacheProbed(vendorID, models) {
-		return false
-	}
-	c.persistProbed()
-	return true
-}
-
-// cacheProbed 只更新内存缓存，由调用方决定何时落盘。
-//
-// 倍率与清单在这里一起写：两者都是同一次探测的产物，共用一个条目就不会
-// 出现「清单是新的、倍率还是上一批」的错配。
-func (c *Catalog) cacheProbed(vendorID string, models []pluginapi.ModelInfo) bool {
 	if len(models) == 0 {
-		logger.Info("模型：%s 探测返回 0 个模型，保留已缓存的 %d 个",
-			vendorID, len(c.Registered(vendorID)))
+		logger.Info("模型：%s 探测返回 0 个模型，保留已缓存的 %d 个", vendorID, len(c.Registered(vendorID)))
 		return false
 	}
-	// 先取倍率再进临界区：ModelCredits 由供应商实现，持 Catalog 锁调用它
-	// 等于把两把锁嵌套在一起，属于可避免的死锁风险。
-	credits := c.creditsFromProvider(vendorID)
-	c.mu.Lock()
-	c.cached[vendorID] = cachedVendor{
-		models:    append([]pluginapi.ModelInfo(nil), models...),
-		credits:   credits,
-		fetchedAt: time.Now(),
-	}
-	c.mu.Unlock()
+	c.commitCatalog(vendorID, "", models, core.CatalogRates{}, c.freePoolRevision())
+	c.persistProbed()
 	return true
 }
 
@@ -449,7 +428,9 @@ func (c *Catalog) persistProbed() {
 	if c.store == nil {
 		return
 	}
-	flat := c.CachedState()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	flat := c.cachedStateLocked()
 	if len(flat) == 0 || equalCachedModels(c.store.Snapshot().Models, flat) {
 		return
 	}
@@ -595,8 +576,9 @@ func (c *Catalog) probeVendor(vendor core.Vendor, done chan struct{}, force bool
 	if errModels != nil {
 		logger.Info("模型：%s 控制台探测失败：%T", vendorID, errModels)
 	} else {
-		wrote = c.CacheProbedModels(vendorID, models)
+		wrote = len(models) != 0
 		if wrote {
+			c.persistProbed()
 			logger.Info("模型：%s 控制台探测已缓存 %d 个模型", vendorID, len(models))
 		}
 	}
@@ -658,7 +640,9 @@ func (c *Catalog) LoadCachedState(cached []core.CachedModel) {
 	}
 	c.mu.Lock()
 	for vendorID, entry := range entries {
-		c.cached[vendorID] = entry
+		if c.cached[vendorID].fetchedAt.IsZero() {
+			c.cached[vendorID] = entry
+		}
 	}
 	c.mu.Unlock()
 
@@ -805,6 +789,7 @@ func (c *Catalog) reloadAliasesLocked(aliases map[string]string) {
 		next[trimmedKey] = trimmedAlias
 	}
 	c.aliases = next
+	c.reloadFreePoolsLocked()
 }
 
 // AliasFor 返回某供应商某模型设置的别名；未设置时返回空串。
@@ -843,11 +828,11 @@ func (c *Catalog) applyAliasesLocked(vendorID string, models []pluginapi.ModelIn
 		// 保存时已经拦过一次，这里兜的是「别名先存、清单后变」——上游新增了
 		// 一个与旧别名同名的模型。宁可这个模型暂时没别名，也不能让它把另一个
 		// 模型的路由挤掉。
-		case manual != "" && (strings.EqualFold(manual, bare) || !present[strings.ToLower(manual)]):
+		case manual != "" && c.freeAliasLocked(manual) == "" && (strings.EqualFold(manual, bare) || !present[strings.ToLower(manual)]):
 			model.ID = manual
 			model.Name = manual
 			model.DisplayName = manual
-		case manual != "":
+		case manual != "" && c.freeAliasLocked(manual) == "":
 			logger.Info("模型别名与同渠道其它模型 ID 冲突，已跳过")
 		case tagged != "" && !present[strings.ToLower(tagged)]:
 			// 自动渠道标识不覆盖：手动别名优先；tag 后的名字撞上**同供应商
@@ -857,6 +842,15 @@ func (c *Catalog) applyAliasesLocked(vendorID string, models []pluginapi.ModelIn
 			model.DisplayName = tagged
 		}
 		out = append(out, model)
+		for alias := range c.freePools.targets {
+			target, ok := c.freeTargetLocked(alias, vendorID)
+			if !ok || !strings.EqualFold(target.model, bare) || strings.EqualFold(alias, model.ID) {
+				continue
+			}
+			copy := model
+			copy.ID, copy.Name, copy.DisplayName = alias, alias, alias
+			out = append(out, copy)
+		}
 	}
 	return out
 }
@@ -1065,12 +1059,14 @@ const (
 // Trae 10 分钟）会把「用户点了读取清单」变成一次缓存回读，上游下架的模型
 // 因此永远不消失。没有实现该接口的供应商本来就没有缓存，StaticModels 等价。
 func (c *Catalog) probeModels(ctx context.Context, vendor core.Vendor, force bool) ([]pluginapi.ModelInfo, error) {
-	if force {
-		if refresher, okRefresher := core.As[core.ModelRefresher](vendor); okRefresher {
-			return refresher.RefreshModels(ctx)
+	return c.withCatalogProbe(ctx, vendor.ID(), "", func(ctx context.Context) ([]pluginapi.ModelInfo, error) {
+		if force {
+			if refresher, okRefresher := core.As[core.ModelRefresher](vendor); okRefresher {
+				return refresher.RefreshModels(ctx)
+			}
 		}
-	}
-	return vendor.StaticModels(ctx)
+		return vendor.StaticModels(ctx)
+	})
 }
 
 // probeVendors 并发探测一批供应商，返回 vendorID → 官方清单。
@@ -1078,7 +1074,7 @@ func (c *Catalog) probeModels(ctx context.Context, vendor core.Vendor, force boo
 // 约定：
 //   - 失败不丢缓存：探测报错时若已有缓存就回落到缓存，errs 里仍记下原因；
 //   - TTL 内且缓存非空的供应商直接复用，不打上游（force 时忽略）；
-//   - 缓存写入在并发段内完成，因为 cacheProbed 要向供应商取倍率表。
+//   - 缓存写入在并发段内完成，避免目录和计费证明交叉提交。
 func (c *Catalog) probeVendors(ctx context.Context, vendors []core.Vendor, force bool) (map[string][]pluginapi.ModelInfo, map[string]error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1185,8 +1181,6 @@ func (c *Catalog) probeVendorsUnshared(ctx context.Context, vendors []core.Vendo
 			}
 			results[vendorID] = models
 			mu.Unlock()
-
-			c.cacheProbed(vendorID, models)
 		}()
 	}
 	wg.Wait()

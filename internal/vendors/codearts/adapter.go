@@ -126,14 +126,17 @@ func (v *adapter) Match(fileName, provider string, raw map[string]any) bool {
 // 福利通道模型按凭证下发，因此这里和 ModelsForAuth 一样借一个可用凭证探测；
 // 没有凭证时明确报错，不用旧目录或本地清单替代上游结果。
 func (v *adapter) StaticModels(ctx context.Context) ([]pluginapi.ModelInfo, error) {
+	var fileID string
 	probe, _ := core.ProbeNativeCredential(v.Env, v.ID(), func(c *core.Credential) (*Credential, bool) {
 		native, okNative := c.Native.(*Credential)
+		fileID = c.FileIDValue()
 		return native, okNative
 	})
 	models, errModels := v.fetchModels(ctx, probe)
 	if errModels != nil {
 		return nil, errModels
 	}
+	core.ReportCatalogRates(ctx, fileID, "account", models, func(model Model) string { return model.ID }, func(model Model) string { return model.catalogRate })
 	return v.modelsToPluginAPI(models), nil
 }
 
@@ -153,6 +156,7 @@ func (v *adapter) ModelsForAuth(ctx context.Context, cred *core.Credential) ([]p
 	if errModels != nil {
 		return nil, errModels
 	}
+	core.ReportCatalogRates(ctx, cred.FileIDValue(), "account", models, func(model Model) string { return model.ID }, func(model Model) string { return model.catalogRate })
 	return v.modelsToPluginAPI(models), nil
 }
 

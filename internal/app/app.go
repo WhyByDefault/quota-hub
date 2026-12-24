@@ -7,6 +7,8 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -123,6 +125,13 @@ func New(opts Options) (*App, error) {
 	a.models = admin.NewCatalog(a.store, a.registry)
 	a.pool = auth.NewPool(a.registry, a.resolveVendorCredential)
 	a.tasks = tasks.New(taskDeps{app: a})
+	a.models.SetFreePoolHooks(a.now, func(change state.FreePoolChange) {
+		target := fmt.Sprintf("%q / %q", change.VendorID, change.ModelID)
+		body := fmt.Sprintf("%s，倍率 %s → %s；受影响别名 %q；无免费成员 %q。",
+			change.Reason, change.PreviousRate, core.FirstNonEmpty(change.Rate, "未知"),
+			strings.Join(change.Aliases, ", "), strings.Join(change.EmptyAliases, ", "))
+		a.tasks.NotifyTransition("纯免费池计费变化", target+"\n"+body)
+	})
 	a.admin = admin.New(adminDeps{app: a}, a.registry, a.pool, a.tasks)
 	defaults := defaultPluginConfig()
 	a.storeConfig(defaults)

@@ -122,3 +122,14 @@ func cloneProbeEvidence(evidence *ModelProbeEvidence) *ModelProbeEvidence {
 	}
 	return &copy
 }
+
+// FreePoolModelBlocked 对纯免费自动池同时尊重排除和禁用。
+func (s *Store) FreePoolModelBlocked(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cache == nil {
+		return false
+	}
+	mode := s.cache.ModelAvailability[key].Mode
+	return mode == ModelExcluded || mode == ModelDisabled
+}

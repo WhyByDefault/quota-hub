@@ -13,6 +13,10 @@ import (
 // executionError 统一非流式失败、建流失败与已开始的流式失败。
 func (a *App) executionError(prepared preparedExecution, attempt healthAttempt, ctx context.Context, err error) *core.PluginError {
 	var local *core.PluginError
+	if errors.As(err, &local) && local != nil && local.Code == freePoolEmpty {
+		a.finishHealthAttempt(attempt, core.ExecutionDiagnostic{}, nil, true)
+		return freePoolError()
+	}
 	if errors.As(err, &local) && local != nil && local.Code == "permission_error" && local.HTTPStatus == http.StatusForbidden {
 		a.finishHealthAttempt(attempt, core.ExecutionDiagnostic{}, nil, true)
 		return memberExecutionDenied()

@@ -73,12 +73,17 @@ func (s *Service) NotifyConfig() notify.Config { return s.effectiveNotifyConfig(
 // NotifyHealthTransition 投递已由健康状态机去重的事件。全部通道最终失败时，
 // 状态变化仍然成立，同一次故障不会因后续流量再次触发发送。
 func (s *Service) NotifyHealthTransition(title, id, reason string) {
+	s.NotifyTransition(title, id+"\n"+reason)
+}
+
+// NotifyTransition 后台投递调用方已去重的状态事件。
+func (s *Service) NotifyTransition(title, body string) {
 	cfg := s.effectiveNotifyConfig()
 	if !cfg.Alerts || !cfg.Configured() {
 		return
 	}
 	s.dispatchNotify(cfg, notify.Message{
-		Kind: notify.KindAlert, Title: title, Body: id + "\n" + reason,
+		Kind: notify.KindAlert, Title: title, Body: notify.Scrub(body, cfg.Secrets()...),
 	}, nil)
 }
 

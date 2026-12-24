@@ -144,6 +144,8 @@ func (v *adapter) StaticModels(ctx context.Context) ([]pluginapi.ModelInfo, erro
 		return nil, errModels
 	}
 	v.rt.publishEffortTables(models)
+	core.ReportCatalogRates(ctx, "", "vendor", models, func(model ModelInfo) string { return model.ID },
+		func(model ModelInfo) string { return model.catalogRate })
 	return modelsToPluginAPI(models), nil
 }
 
@@ -608,6 +610,8 @@ func (v *adapter) RefreshModels(ctx context.Context) ([]pluginapi.ModelInfo, err
 		return nil, errModels
 	}
 	v.rt.publishEffortTables(models)
+	core.ReportCatalogRates(ctx, "", "vendor", models, func(model ModelInfo) string { return model.ID },
+		func(model ModelInfo) string { return model.catalogRate })
 	return modelsToPluginAPI(models), nil
 }
 

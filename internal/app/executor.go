@@ -276,6 +276,9 @@ func rewritePayloadModelRoundTrip(payload []byte, model string) []byte {
 // runStreamExecution 在后台把上游 SSE 转发给宿主流。
 func (a *App) runStreamExecution(streamCtx context.Context, cancelStream context.CancelFunc, prepared preparedExecution) {
 	ctx := hostbridge.WithCallbackID(streamCtx, prepared.rpc.HostCallbackID)
+	if core.IsFreePool(prepared.ctx) {
+		ctx = core.WithFreePool(ctx)
+	}
 	streamID := prepared.rpc.StreamID
 	callbackID := prepared.rpc.HostCallbackID
 
@@ -446,8 +449,16 @@ func (a *App) prepareExecution(request []byte) (preparedExecution, error) {
 	// 因此还原必须发生在两者之前。
 	prepared.model, prepared.alias = a.models.ResolveExecutionModel(vendor.ID(), bareModel)
 	prepared.requested = bareModel
+	original, _ := prepared.rpc.Metadata["requested_model"].(string)
+	requested := core.FirstNonEmpty(original, prepared.rpc.Model)
+	if a.models.FreeAlias(requested) == "" && a.models.FreeAlias(prepared.rpc.Model) != "" {
+		requested = prepared.rpc.Model
+	}
 	prepared.modelAliased = prepared.model != bareModel
-	if memberBody != nil {
+	if err := a.prepareFreePool(&prepared, requested, bareModel, memberBody); err != nil {
+		return prepared, err
+	}
+	if memberBody != nil && !core.IsFreePool(prepared.ctx) {
 		// 请求体模型使用已授权的凭证模型，覆盖按请求体选择模型的供应商。
 		memberBody["model"], _ = json.Marshal(prepared.model)
 		prepared.rpc.Payload, _ = json.Marshal(memberBody)

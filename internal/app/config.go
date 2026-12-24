@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"freetier2api-plugin/internal/admin"
@@ -44,6 +45,13 @@ func (a *App) decodeConfig(raw []byte) (pluginConfig, error) {
 	if errDecode != nil {
 		return cfg, errDecode
 	}
+	for _, spec := range cfg.FreePoolAliases {
+		if _, target, explicit := strings.Cut(spec, "="); explicit {
+			if vendor, _ := a.models.VendorForAliasScope(target); vendor == "" {
+				return cfg, fmt.Errorf("free_pool_aliases requires a unique vendor instance")
+			}
+		}
+	}
 	cfg.DisabledModels = a.models.ExpandDisabledList(cfg.DisabledModels)
 	return cfg, nil
 }
@@ -64,6 +72,17 @@ func (a *App) ApplyConfig(cfg pluginConfig) error {
 		hostLogFile = logger.ResolveHostLogFile(cfg.StateDir)
 	}
 	logger.InitHostSink(cfg.LogToHost, hostLogFile, logger.LevelFromName(cfg.HostLogLevel))
+	current := a.Config()
+	if freePoolConfigChanged(current, cfg) {
+		resume := a.models.PauseFreePoolEvidence()
+		defer resume()
+		if len(current.FreePoolAliases) > 0 || len(cfg.FreePoolAliases) > 0 {
+			logger.Info("纯免费池：目录或路由配置已变化，等待新的倍率观察")
+		}
+	}
+	if filepath.Clean(current.StateDir) != filepath.Clean(cfg.StateDir) {
+		a.store.Flush()
+	}
 	a.store.Configure(cfg.StateDir)
 	// 模型快照落在同一个状态目录下：上游抖动时用它兜底，代替编译期写死的清单。
 	catalog.Configure(cfg.StateDir)
@@ -84,11 +103,60 @@ func (a *App) ApplyConfig(cfg pluginConfig) error {
 		EnabledRealms:    cfg.EnabledRealms,
 		ExtraModels:      cfg.ExtraModels,
 		DisabledModels:   cfg.DisabledModels,
+		FreePoolAliases:  cfg.FreePoolAliases,
 		ContextWindowFor: core.DefaultContextWindow,
 	})
 	a.models.RefreshFromState()
 	a.configureVendors(cfg)
 	return nil
+}
+
+// freePoolConfigChanged 判断一次配置变更是否可能改变目录或倍率证据。
+//
+// 只有这些变更才需要暂停纯免费证据：状态目录、启用域、纯免费别名，以及供应商
+// 目录请求实际读取的覆盖键。通知开关、日志级别、自动任务、禁用模型等与目录
+// 无关的改动不再清空证据（禁用项由路由快照直接过滤）。cline / autoclaw /
+// zcode / minimaxcode 不上报倍率证据，它们的基址键因此不在清单里。
+func freePoolConfigChanged(current, next pluginConfig) bool {
+	if filepath.Clean(current.StateDir) != filepath.Clean(next.StateDir) ||
+		!slices.Equal(current.EnabledRealms, next.EnabledRealms) ||
+		!slices.Equal(current.FreePoolAliases, next.FreePoolAliases) {
+		return true
+	}
+	for _, key := range []string{
+		"machine_salt",
+		"workbuddy_user_agent", "workbuddy_client_version", "workbuddy_cli_version", "workbuddy_client_name",
+		"workbuddy_device_token", "workbuddy_device_token_file", "workbuddy_passthrough_ip",
+		"raccoon_llm_base_url", "raccoon_auth_base_url", "raccoon_origin",
+		"codearts_credit_enabled",
+	} {
+		if strings.TrimSpace(current.Raw[key]) != strings.TrimSpace(next.Raw[key]) {
+			return true
+		}
+	}
+	// Trae 按实例前缀读取 <实例ID>_ide_version / _ide_version_code：按后缀匹配，
+	// 不写死实例名。
+	for _, key := range catalogVersionKeys(current.Raw, next.Raw) {
+		if strings.TrimSpace(current.Raw[key]) != strings.TrimSpace(next.Raw[key]) {
+			return true
+		}
+	}
+	return false
+}
+
+func catalogVersionKeys(raws ...map[string]string) []string {
+	var keys []string
+	for _, raw := range raws {
+		for key := range raw {
+			if !strings.HasSuffix(key, "_ide_version") && !strings.HasSuffix(key, "_ide_version_code") {
+				continue
+			}
+			if !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+	}
+	return keys
 }
 
 func ensureStateDir(cfg pluginConfig) error {

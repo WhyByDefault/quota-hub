@@ -40,7 +40,8 @@ type Model struct {
 	SupportsImages bool
 	// Credits 是上游给出的计费倍率原文（形如 "0.8"、"x0.05"）；
 	// 空串表示上游没给——不能当成 0，更不能当成「免费」。
-	Credits string
+	Credits     string
+	catalogRate string
 }
 
 // FetchModels 拉取模型目录。
@@ -120,23 +121,23 @@ func parseCatalog(body []byte) ([]Model, error) {
 
 // catalogEntry 是目录条目的原始形态。
 type catalogEntry struct {
-	Name               string    `json:"name"`
-	ModelName          string    `json:"model_name"`
-	DisplayName        string    `json:"display_name"`
-	Description        string    `json:"description"`
-	DisplayDescription string    `json:"display_description"`
-	Visible            *bool     `json:"visible"`
-	Tags               []string  `json:"tags"`
-	ContextWindow      *flexInt  `json:"context_window"`
-	MaxTokens          *flexInt  `json:"max_tokens"`
-	BillingMultiplier  *flexText `json:"billing_multiplier"`
+	Name               string          `json:"name"`
+	ModelName          string          `json:"model_name"`
+	DisplayName        string          `json:"display_name"`
+	Description        string          `json:"description"`
+	DisplayDescription string          `json:"display_description"`
+	Visible            *bool           `json:"visible"`
+	Tags               []string        `json:"tags"`
+	ContextWindow      *flexInt        `json:"context_window"`
+	MaxTokens          *flexInt        `json:"max_tokens"`
+	BillingMultiplier  json.RawMessage `json:"billing_multiplier"`
 	// BillingEffectiveMultiplier 是计入活动与限免后的实付倍率：
 	// 用户真正会被扣的那个数；缺省时回落基准倍率。
-	BillingEffectiveMultiplier *flexText `json:"billing_effective_multiplier"`
+	BillingEffectiveMultiplier json.RawMessage `json:"billing_effective_multiplier"`
 	Params                     *struct {
-		ContextWindow     *flexInt  `json:"context_window"`
-		MaxTokens         *flexInt  `json:"max_tokens"`
-		BillingMultiplier *flexText `json:"billing_multiplier"`
+		ContextWindow     *flexInt        `json:"context_window"`
+		MaxTokens         *flexInt        `json:"max_tokens"`
+		BillingMultiplier json.RawMessage `json:"billing_multiplier"`
 	} `json:"params"`
 }
 
@@ -159,47 +160,6 @@ func (f *flexInt) UnmarshalJSON(data []byte) error {
 	}
 	*f = flexInt(value)
 	return nil
-}
-
-// flexText 兼容数字与字符串两种形态，并保留原始文本。
-//
-// billing_multiplier 上游发过 0.8（数字）与 "x0.05"（字符串）两种形态。
-// 倍率既要能归一化成 "0.80X" 这类展示文案，也要能在上游给非数值文案时
-// 原样保留，因此不解析成 float64。
-type flexText string
-
-// UnmarshalJSON 兼容 JSON 数字与字符串；其余类型一律当「没提供」。
-//
-// 上游把缺数据写成过 true / {}，如果原样留下，控制台会把 "true" 当文案显示。
-func (f *flexText) UnmarshalJSON(data []byte) error {
-	trimmed := strings.TrimSpace(string(data))
-	if trimmed == "" || trimmed == "null" {
-		*f = ""
-		return nil
-	}
-	if strings.HasPrefix(trimmed, "\"") {
-		var text string
-		if err := json.Unmarshal(data, &text); err != nil {
-			return fmt.Errorf("flexText: %w", err)
-		}
-		*f = flexText(strings.TrimSpace(text))
-		return nil
-	}
-	var number json.Number
-	if err := json.Unmarshal(data, &number); err != nil {
-		*f = ""
-		return nil
-	}
-	*f = flexText(number.String())
-	return nil
-}
-
-// value 返回原始文本；nil 接收者返回空串。
-func (f *flexText) value() string {
-	if f == nil {
-		return ""
-	}
-	return strings.TrimSpace(string(*f))
 }
 
 // normalize 把原始条目归一成 Model（缺 id 丢弃；visible 缺省 true）。
@@ -233,7 +193,8 @@ func (e *catalogEntry) normalize() (Model, bool) {
 		SupportsTools:   true,
 		SupportsImages:  supportsImageTags(e.Tags),
 		// 实付倍率优先：用户真正会被扣的是这个数（折扣/限免期间与基准价不同）。
-		Credits: firstText(e.BillingEffectiveMultiplier, e.BillingMultiplier, e.nestedBillingMultiplier()),
+		catalogRate: e.catalogBillingRate(),
+		Credits:     firstText(e.BillingEffectiveMultiplier, e.BillingMultiplier, e.nestedBillingMultiplier()),
 	}, true
 }
 
@@ -273,7 +234,7 @@ func (e *catalogEntry) nestedMaxTokens() *flexInt {
 	return e.Params.MaxTokens
 }
 
-func (e *catalogEntry) nestedBillingMultiplier() *flexText {
+func (e *catalogEntry) nestedBillingMultiplier() json.RawMessage {
 	if e.Params == nil {
 		return nil
 	}
@@ -291,9 +252,9 @@ func firstFloat(values ...*flexInt) int64 {
 }
 
 // firstText 返回第一个非空的文本。
-func firstText(values ...*flexText) string {
+func firstText(values ...json.RawMessage) string {
 	for _, value := range values {
-		if text := value.value(); text != "" {
+		if text := core.CatalogRateText(value); text != "" {
 			return text
 		}
 	}
@@ -312,4 +273,14 @@ func supportsImageTags(tags []string) bool {
 		}
 	}
 	return false
+}
+
+// catalogBillingRate 尊重显式给出的实付字段。畸形实付值不能被基础倍率覆盖。
+func (e *catalogEntry) catalogBillingRate() string {
+	for _, rate := range []json.RawMessage{e.BillingEffectiveMultiplier, e.BillingMultiplier, e.nestedBillingMultiplier()} {
+		if rate != nil {
+			return core.CatalogRateText(rate)
+		}
+	}
+	return ""
 }
