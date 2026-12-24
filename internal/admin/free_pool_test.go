@@ -149,7 +149,7 @@ type accountRateVendor struct{ fakeVendor }
 
 func (v *accountRateVendor) CatalogModelsForAuth(ctx context.Context, cred *core.Credential) ([]pluginapi.ModelInfo, error) {
 	models := []pluginapi.ModelInfo{{ID: "model"}}
-	core.ReportCatalogRates(ctx, cred.FileIDValue(), "account", models,
+	core.ReportCatalogRatesAt(ctx, cred.FileIDValue(), "account", cred.Raw["at"].(time.Time), models,
 		func(row pluginapi.ModelInfo) string { return row.ID }, func(pluginapi.ModelInfo) string { return cred.Raw["rate"].(string) })
 	return models, nil
 }
@@ -162,9 +162,9 @@ func TestFreePoolRequiresAccountEvidenceAndInvalidatesOlderProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Configure(ModelSettings{FreePoolAliases: []string{"pool=priced:model"}})
-	probe := func(file, rate string) {
+	probe := func(file, rate string, at time.Time) {
 		t.Helper()
-		cred := &core.Credential{FileID: file, Raw: map[string]any{"rate": rate}}
+		cred := &core.Credential{FileID: file, Raw: map[string]any{"rate": rate, "at": at}}
 		if _, err := c.ProbeForAuth(context.Background(), vendor, cred, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -173,15 +173,20 @@ func TestFreePoolRequiresAccountEvidenceAndInvalidatesOlderProof(t *testing.T) {
 		_, model, _ := c.FreeRoute("pool", vendor.ID(), AccountID(vendor.ID(), file, ""))
 		return model
 	}
-	probe("first", "0")
+	now := time.Now()
+	probe("first", "0", now)
 	if route("first") != "model" || route("other") != "" {
 		t.Fatal("同一供应商的未取证账号不能借用另一账号的倍率")
 	}
-	probe("other", "0.5")
+	probe("other", "0.5", now.Add(time.Second))
 	if route("first") != "" || route("other") != "" {
 		t.Fatal("确认非零后漏掉了更早的免费证明")
 	}
-	probe("first", "0")
+	probe("first", "0", now)
+	if route("first") != "" {
+		t.Fatal("早于非零观测的目录缓存不能重新放行")
+	}
+	probe("first", "0", now.Add(2*time.Second))
 	if route("first") != "model" || route("other") != "" {
 		t.Fatal("重新观察到零后只恢复当次取证账号")
 	}

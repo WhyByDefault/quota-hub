@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"time"
 
 	"freetier2api-plugin/cpasdk/pluginapi"
 )
@@ -12,9 +13,10 @@ import (
 // CatalogRates 随同本次目录返回原始计费证据。展示倍率、旧缓存及活动标签不能作证。
 type CatalogRates struct {
 	// FileID 为空时 Scope 必须为 "vendor" 才能用于任意账号。
-	FileID string
-	Scope  string
-	Rates  map[string]string
+	FileID     string
+	Scope      string
+	Rates      map[string]string
+	ObservedAt time.Time
 }
 
 type catalogRatesKey struct{}
@@ -26,6 +28,11 @@ func CollectCatalogRates(ctx context.Context) (context.Context, func() CatalogRa
 }
 
 func ReportCatalogRates[T any](ctx context.Context, fileID, scope string, models []T, id, rate func(T) string) {
+	ReportCatalogRatesAt(ctx, fileID, scope, time.Now(), models, id, rate)
+}
+
+// ReportCatalogRatesAt 保留供应商缓存中原始目录的观察时刻。
+func ReportCatalogRatesAt[T any](ctx context.Context, fileID, scope string, at time.Time, models []T, id, rate func(T) string) {
 	record, ok := ctx.Value(catalogRatesKey{}).(func(CatalogRates))
 	if !ok {
 		return
@@ -37,7 +44,7 @@ func ReportCatalogRates[T any](ctx context.Context, fileID, scope string, models
 			out[key] = MergeCatalogRate(out, key, rate(model))
 		}
 	}
-	record(CatalogRates{FileID: fileID, Scope: scope, Rates: out})
+	record(CatalogRates{FileID: fileID, Scope: scope, Rates: out, ObservedAt: at})
 }
 
 // MergeCatalogRate 要求同一模型的多条有效来源均明确为零。

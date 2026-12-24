@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"freetier2api-plugin/cpasdk/pluginapi"
 	"freetier2api-plugin/internal/core"
@@ -161,7 +162,7 @@ func (v *adapter) probeCatalog(ctx context.Context, force bool) ([]pluginapi.Mod
 	if errModels != nil {
 		return nil, errModels
 	}
-	core.ReportCatalogRates(ctx, fileID, "account", models, func(model Model) string { return model.ID }, func(model Model) string { return model.catalogRate })
+	reportCatalogRates(ctx, fileID, models)
 	return v.modelsToPluginAPI(models), nil
 }
 
@@ -174,8 +175,17 @@ func (v *adapter) CatalogModelsForAuth(ctx context.Context, cred *core.Credentia
 	if err != nil {
 		return nil, err
 	}
-	core.ReportCatalogRates(ctx, cred.FileIDValue(), "account", models, func(model Model) string { return model.ID }, func(model Model) string { return model.catalogRate })
+	reportCatalogRates(ctx, cred.FileIDValue(), models)
 	return v.modelsToPluginAPI(models), nil
+}
+
+func reportCatalogRates(ctx context.Context, fileID string, models []Model) {
+	at := time.Now()
+	if len(models) > 0 {
+		at = models[0].catalogAt
+	}
+	core.ReportCatalogRatesAt(ctx, fileID, "account", at, models,
+		func(model Model) string { return model.ID }, func(model Model) string { return model.catalogRate })
 }
 
 // RefreshModels 实现 core.ModelRefresher：丢弃该账号的目录缓存后重拉。

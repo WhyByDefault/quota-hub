@@ -26,13 +26,15 @@ type catalogRateScope struct {
 }
 
 type freePoolCatalog struct {
-	revision uint64
-	paused   bool
-	targets  map[string][]freePoolTarget
-	live     map[catalogRateScope]map[string]string
-	probes   map[string]chan struct{}
-	now      func() time.Time
-	alert    func(state.FreePoolChange)
+	revision    uint64
+	paused      bool
+	resumedAt   time.Time
+	targets     map[string][]freePoolTarget
+	live        map[catalogRateScope]map[string]string
+	invalidated map[string]map[string]time.Time
+	probes      map[string]chan struct{}
+	now         func() time.Time
+	alert       func(state.FreePoolChange)
 }
 
 func (c *Catalog) SetFreePoolHooks(now func() time.Time, alert func(state.FreePoolChange)) {
@@ -45,10 +47,12 @@ func (c *Catalog) PauseFreePoolEvidence() func() {
 	c.freePools.paused = true
 	c.freePools.revision++
 	clear(c.freePools.live)
+	clear(c.freePools.invalidated)
 	c.mu.Unlock()
 	return func() {
 		c.mu.Lock()
 		c.freePools.paused = false
+		c.freePools.resumedAt = time.Now()
 		c.freePools.revision++
 		c.mu.Unlock()
 	}
@@ -291,7 +295,7 @@ func (c *Catalog) commitCatalog(vendor, account string, models []pluginapi.Model
 	}
 	var alerts []state.FreePoolChange
 	if revision == c.freePools.revision && !c.freePools.paused && (account != "" || observed.Scope == "vendor") {
-		alerts = c.observeFreeRatesLocked(catalogRateScope{vendor, account}, observed.Rates)
+		alerts = c.observeFreeRatesLocked(catalogRateScope{vendor, account}, observed.Rates, observed.ObservedAt)
 	}
 	c.mu.Unlock()
 	c.emitFreePoolAlerts(alerts)
@@ -326,18 +330,31 @@ func (c *Catalog) emitFreePoolAlerts(alerts []state.FreePoolChange) {
 	}
 }
 
-func (c *Catalog) observeFreeRatesLocked(scope catalogRateScope, rates map[string]string) []state.FreePoolChange {
+func (c *Catalog) observeFreeRatesLocked(scope catalogRateScope, rates map[string]string, observedAt time.Time) []state.FreePoolChange {
 	rates = maps.Clone(rates)
-	c.freePools.live[scope] = rates
-	for key, other := range c.freePools.live {
-		if key != scope && key.vendor == scope.vendor {
-			for model, rate := range rates {
-				if rate != "0" && other[model] == "0" {
+	if observedAt.IsZero() {
+		observedAt = time.Now()
+	}
+	invalidated := c.freePools.invalidated[scope.vendor]
+	for model, rate := range rates {
+		if observedAt.Before(c.freePools.resumedAt) || observedAt.Before(invalidated[model]) {
+			delete(rates, model)
+			continue
+		}
+		if rate != "0" {
+			if invalidated == nil {
+				invalidated = make(map[string]time.Time)
+				c.freePools.invalidated[scope.vendor] = invalidated
+			}
+			invalidated[model] = observedAt
+			for key, other := range c.freePools.live {
+				if key != scope && key.vendor == scope.vendor && other[model] == "0" {
 					delete(other, model)
 				}
 			}
 		}
 	}
+	c.freePools.live[scope] = rates
 	return c.recordFreeRatesLocked(scope, rates)
 }
 

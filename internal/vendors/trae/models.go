@@ -40,6 +40,7 @@ type Model struct {
 	// empty 表示上游没有倍率（enable=false 或缺字段），控制台显示「—」。
 	Credits     string `json:"credits,omitempty"`
 	catalogRate string
+	catalogAt   time.Time
 }
 
 // ResolvedModel 是一次对话请求使用的模型标识对。
@@ -481,6 +482,9 @@ func (c *catalogCache) fetchModels(ctx context.Context, cred *Credential, cfg Co
 	for _, model := range entry.metadata {
 		if time.Since(entry.fetchedAt) < catalogTTL {
 			model.catalogRate = model.Credits
+			model.catalogAt = entry.fetchedAt
+		} else {
+			model.catalogAt = time.Now()
 		}
 		out = append(out, model)
 	}
