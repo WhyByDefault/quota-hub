@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
 import { clients, endpoints, failure, signIn } from '../src/api.ts'
 import { translate } from '../src/i18n.ts'
@@ -130,6 +131,26 @@ test('会话失效或成员停用时中断在途导出，清理仅执行一次',
   }
   assert.equal(calls.filter(c => c.route === 'logout').length, 3)
   assert.equal(expired.length, 3)
+})
+
+test('中英文文案表键完整，页面静态引用均有对应词条', () => {
+  const source = readFileSync(new URL('../src/i18n.ts', import.meta.url), 'utf8')
+  const entries = [...source.matchAll(/^\s*([A-Za-z0-9_]+): \['((?:[^'\\]|\\.)*)', '((?:[^'\\]|\\.)*)'\],$/gm)]
+  assert.ok(entries.length > 60, '词条解析逻辑可能失效')
+  const keys = new Set()
+  for (const [, key, zh, en] of entries) {
+    keys.add(key)
+    assert.ok(zh.trim() && en.trim(), `${key} 缺少中文或英文`)
+    assert.notEqual(zh, en, `${key} 中英文未区分`)
+  }
+  const used = new Set()
+  for (const file of readdirSync(new URL('../src/', import.meta.url))) {
+    if (!file.endsWith('.tsx')) continue
+    const code = readFileSync(new URL('../src/' + file, import.meta.url), 'utf8')
+    for (const match of code.matchAll(/\bt\('([a-zA-Z0-9_]+)'\)/g)) used.add(match[1])
+  }
+  assert.ok(used.size > 20, '页面 t() 扫描逻辑可能失效')
+  for (const key of used) assert.ok(keys.has(key), `页面引用了未定义词条 ${key}`)
 })
 
 test('仅明确数值零为免费，混池与小倍率不丢失信息', () => {

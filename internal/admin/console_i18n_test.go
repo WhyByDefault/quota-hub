@@ -72,6 +72,19 @@ func TestConsoleMemberControlsHaveEnglishLabels(t *testing.T) {
 	}
 }
 
+func TestConsoleMemberGuideHasEnglishTranslations(t *testing.T) {
+	translations := consoleTranslationBody(t, Page("/plugins/freetier"))
+	for _, label := range []string{
+		"打开成员工作台", "请将入口和凭证分别交付。列表中的模型授权在重新签发时生效。",
+		"模型授权", "全部启用模型", "指定模型", "不分配模型", "用英文逗号分隔模型 ID",
+	} {
+		entry := regexp.MustCompile(`"` + regexp.QuoteMeta(label) + `"\s*:\s*"`)
+		if !entry.MatchString(translations) {
+			t.Errorf("成员工作台引导文案缺少英语翻译：%s", label)
+		}
+	}
+}
+
 // consoleTranslationKeys 从页面里抠出 translations 对象的键集合。
 //
 // 页面是拼装出来的 JS，不是 JSON：键值对里既有中文全角标点也有转义引号，
