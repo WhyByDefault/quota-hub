@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -93,9 +92,14 @@ func (a *App) handleExecutorExecute(request []byte) ([]byte, error) {
 		ctx = hostbridge.WithHTTPAdmission(ctx, prepared.admit)
 	}
 	response, errExecute := prepared.vendor.Execute(ctx, prepared.credential, prepared.executeRequest())
+	if errExecute == nil && response != nil {
+		if failure := core.OpenAIExecutionError(response.Payload); failure != nil {
+			errExecute = failure
+		}
+	}
 	a.admin.RecordAliasExecution(prepared.alias, prepared.vendor.ID(), errExecute)
 	if errExecute != nil {
-		return nil, core.ToPluginError(errExecute)
+		return nil, a.executionError(prepared, errExecute)
 	}
 	return core.OKEnvelope(response)
 }
@@ -288,10 +292,10 @@ func (a *App) runStreamExecution(streamCtx context.Context, cancelStream context
 	}
 	// 下游主动断开会取消上下文，那不是错误，不该发错误帧给客户端。
 	if errForward != nil && streamCtx.Err() == nil {
-		closeStreamWithError(callbackID, streamID, errForward)
+		closeStream(callbackID, streamID, a.executionError(prepared, errForward))
 		return
 	}
-	closeStream(callbackID, streamID, "")
+	closeStream(callbackID, streamID, nil)
 }
 
 // hostStreamSink 把宿主的流式投递能力包装成 core.StreamSink。
@@ -309,6 +313,9 @@ func (s *hostStreamSink) Emit(payload []byte) error {
 	frame := executorStreamPayload(payload)
 	if len(frame) == 0 {
 		return nil
+	}
+	if failure := core.OpenAIExecutionError(frame); failure != nil {
+		return failure
 	}
 	if errEmit := emitStreamChunk(s.callbackID, s.streamID, frame); errEmit != nil {
 		// 下游断开：取消上游读取，静默收尾（这不是错误）。
@@ -408,7 +415,7 @@ func (a *App) prepareExecution(request []byte) (preparedExecution, error) {
 	credential, vendor, errResolve := a.resolveVendorCredential(prepared.ctx, prepared.rpc.HostCallbackID,
 		prepared.rpc.StorageJSON, prepared.rpc.AuthID, prepared.rpc.AuthAttributes)
 	if errResolve != nil {
-		return prepared, errResolve
+		return prepared, core.NewPluginError("credential_missing", "未能读取所选渠道凭证，请联系管理员检查。", http.StatusUnauthorized)
 	}
 	prepared.vendor = vendor
 	prepared.credential = credential
@@ -525,85 +532,25 @@ func emitStreamChunk(callbackID, streamID string, payload []byte) error {
 	return errCall
 }
 
-// closeStream 关闭宿主流；failure 非空时由宿主转为错误帧。
-func closeStream(callbackID, streamID, failure string) {
+// closeStream 关闭宿主流。结构化详情保留 CPA 冷却及轮转所需的字段。
+func closeStream(callbackID, streamID string, failure *core.PluginError) {
 	if strings.TrimSpace(streamID) == "" {
 		return
 	}
 	payload := map[string]any{"stream_id": streamID}
-	if failure != "" {
-		payload["error"] = failure
-	}
-	if _, errCall := hostbridge.Call(callbackID, pluginabi.MethodHostStreamClose, payload); errCall != nil {
-		logger.Debug("关闭流失败：%T", errCall)
-	}
-}
-
-// closeStreamWithError 关闭宿主流并带上结构化错误详情。
-//
-// 只发 error 字符串是不够的：宿主把裸文本当成「无状态码的插件错误」，
-// 结果是客户端一律收到 500 internal_server_error，凭证也不会进冷却——
-// 实测被封账号（403 account_fault）与上游限流（429）都因此每 60-90 秒被
-// 重新选中、白打一次上游。error_detail 让状态码、可重试标记与 Retry-After
-// 一起过桥，宿主才能按 conductor_cooldown 的规则处置。
-func closeStreamWithError(callbackID, streamID string, errClose error) {
-	if strings.TrimSpace(streamID) == "" {
-		return
-	}
-	detail := streamErrorDetail(errClose, streamFailureMessage(errClose))
-	message := streamFailureMessage(errClose)
-	if detail != nil {
-		// 结构化错误里的消息已剥掉宿主桥内部前缀，优先用它。
-		message = detail.Message
-	}
-	payload := map[string]any{"stream_id": streamID}
-	if detail != nil {
-		payload["error_detail"] = detail
-	}
-	if message != "" {
-		payload["error"] = message
-	}
-	if _, errCall := hostbridge.Call(callbackID, pluginabi.MethodHostStreamClose, payload); errCall != nil {
-		logger.Debug("关闭流失败：%T", errCall)
-	}
-}
-
-// streamErrorDetail 把供应商错误翻成宿主认的结构化错误。
-//
-// 消息使用供应商提供的对外文案，状态码、重试标记和等待秒数来自分类结果。
-func streamErrorDetail(errClose error, message string) *pluginabi.Error {
-	pluginErr, okPlugin := core.ToPluginError(errClose).(*core.PluginError)
-	if !okPlugin || pluginErr == nil {
-		return nil
-	}
-	// 宿主桥的传输错误在原文里带 host.http.do* / host_call_failed 前缀，
-	// 分类结果已经把前缀剥掉并补上状态短语，此时以分类后的消息为准。
-	if strings.TrimSpace(message) == "" || strings.Contains(message, "host_call_failed") || strings.Contains(message, "host.http.do") {
-		message = pluginErr.Message
-	}
-	return &pluginabi.Error{
-		Code:              pluginErr.Code,
-		Message:           message,
-		Retryable:         pluginErr.Retryable,
-		HTTPStatus:        pluginErr.HTTPStatus,
-		RetryAfterSeconds: pluginErr.RetryAfterSeconds,
-	}
-}
-
-// streamFailureMessage 把错误转成给下游看的消息。
-//
-// 优先使用供应商为下游提供的错误文案。
-func streamFailureMessage(err error) string {
-	if err == nil {
-		return ""
-	}
-	var detail core.UpstreamDetail
-	if errors.As(err, &detail) {
-		if message := strings.TrimSpace(detail.UpstreamMessage()); message != "" {
-			return message
+	if failure != nil {
+		payload["error"] = failure.Message
+		payload["error_detail"] = &pluginabi.Error{
+			Code:              failure.Code,
+			Message:           failure.Message,
+			Retryable:         failure.Retryable,
+			HTTPStatus:        failure.HTTPStatus,
+			RetryAfterSeconds: failure.RetryAfterSeconds,
 		}
 	}
-	return err.Error()
+	if _, errCall := hostbridge.Call(callbackID, pluginabi.MethodHostStreamClose, payload); errCall != nil {
+		logger.Debug("关闭流失败：%T", errCall)
+	}
 }
 
 // handleQuotaDescribe 描述本插件的额度能力。

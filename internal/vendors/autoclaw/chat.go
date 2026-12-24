@@ -215,7 +215,9 @@ func Chat(ctx context.Context, baseURL string, req ChatRequest) ([]byte, error) 
 		return nil, &core.Failure{Status: resp.StatusCode, Msg: "read chat response: " + errRead.Error(), Kind: core.FailureKindTransient}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, Classify(resp.StatusCode, 0, string(body))
+		failure := Classify(resp.StatusCode, 0, string(body))
+		failure.Code = core.ReadUpstreamBusinessCode(string(body))
+		return nil, failure
 	}
 	// 业务信封形态（{"code","msg","data"}）：非 0 业务码按错误处理。
 	if code, msg, ok := envelopeError(body); ok {
@@ -242,7 +244,9 @@ func ChatStream(ctx context.Context, baseURL string, req ChatRequest) (*http.Res
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer func() { _ = resp.Body.Close() }()
 		payload, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return nil, Classify(resp.StatusCode, 0, string(payload))
+		failure := Classify(resp.StatusCode, 0, string(payload))
+		failure.Code = core.ReadUpstreamBusinessCode(string(payload))
+		return nil, failure
 	}
 	return resp, nil
 }

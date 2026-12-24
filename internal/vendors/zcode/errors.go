@@ -3,6 +3,7 @@ package zcode
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"freetier2api-plugin/internal/core"
@@ -53,12 +54,26 @@ func Classify(status int, body string) *core.Failure {
 	_ = json.Unmarshal([]byte(body), &payload)
 
 	msg := core.FirstNonEmpty(payload.Msg, payload.Error.Message, textPreview(body))
+	failure := classifyError(status, payload.Code, msg, body)
+	if failure.Status != status {
+		failure.HostStatus = failure.Status
+		failure.Status = status
+	}
+	if payload.Code != codeSuccess {
+		failure.Code = strconv.Itoa(payload.Code)
+	} else {
+		failure.Code = core.ReadUpstreamBusinessCode(body)
+	}
+	return failure
+}
+
+func classifyError(status, code int, msg, body string) *core.Failure {
 	lower := strings.ToLower(body)
 	lowerMsg := strings.ToLower(msg)
 
 	switch {
 	// 1) 验证码挑战（Plan 通道）：403 + captcha 文案，或 400 + code=3007
-	case isCaptchaChallenge(status, payload.Code, lower):
+	case isCaptchaChallenge(status, code, lower):
 		return &core.Failure{
 			Kind:   core.FailureKindWAFBlock,
 			Status: status,
@@ -66,7 +81,7 @@ func Classify(status int, body string) *core.Failure {
 		}
 
 	// 2) 风控：405 + 3012 unusual activity（高频请求触发，属临时限制）
-	case isRiskControl(status, payload.Code, lower):
+	case isRiskControl(status, code, lower):
 		return &core.Failure{
 			Kind:   core.FailureKindWAFBlock,
 			Status: status,
@@ -87,7 +102,7 @@ func Classify(status int, body string) *core.Failure {
 	//      还有余量的模型会被连坐封掉。
 	//      402 是账号级欠费信号，优先级高于单模型桶（见分支 4）；只在 msg 上
 	//      匹配短语，避免正文里的无关内容误命中。
-	case payload.Code == codeDailyQuota && status != http.StatusPaymentRequired &&
+	case code == codeDailyQuota && status != http.StatusPaymentRequired &&
 		strings.Contains(lowerMsg, quotaBucketExhaustedPhrase):
 		return &core.Failure{
 			Kind:   core.FailureKindModelBlocked,
@@ -96,7 +111,7 @@ func Classify(status int, body string) *core.Failure {
 		}
 
 	// 4) 额度耗尽
-	case status == http.StatusPaymentRequired || promptExhausted(lower, payload.Code):
+	case status == http.StatusPaymentRequired || promptExhausted(lower, code):
 		return &core.Failure{
 			Kind:   core.FailureKindHardCredit,
 			Status: pickStatus(status, http.StatusPaymentRequired),
@@ -107,7 +122,7 @@ func Classify(status int, body string) *core.Failure {
 	//    OpenAI 形态错误（"model concurrency limit exceeded"），按文案兜住，
 	//    避免落进 5xx 分支被当成上游故障计入熔断。只认完整短语，避免无关
 	//    正文里出现「concurrency limit」时被误判成软限流。
-	case status == http.StatusTooManyRequests || payload.Code == codeConcurrent3008 || payload.Code == codeConcurrent3009 || payload.Code == codeConcurrent3010 ||
+	case status == http.StatusTooManyRequests || code == codeConcurrent3008 || code == codeConcurrent3009 || code == codeConcurrent3010 ||
 		strings.Contains(lower, "concurrency limit exceeded"):
 		return &core.Failure{
 			Kind:   core.FailureKindSoftRate,
@@ -116,7 +131,7 @@ func Classify(status int, body string) *core.Failure {
 		}
 
 	// 6) 该后端无此模型（按账号×模型避让）
-	case payload.Code == codeModelNotAllowed:
+	case code == codeModelNotAllowed:
 		return &core.Failure{
 			Kind:   core.FailureKindModelBlocked,
 			Status: pickStatus(status, http.StatusBadRequest),
@@ -124,7 +139,7 @@ func Classify(status int, body string) *core.Failure {
 		}
 
 	// 7) 参数非法（max_tokens 越界等）：换号无意义
-	case payload.Code == codeMaxTokens || payload.Code == codeParameterError:
+	case code == codeMaxTokens || code == codeParameterError:
 		return &core.Failure{
 			Kind:   core.FailureKindBadParams,
 			Status: status,

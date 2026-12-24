@@ -112,7 +112,7 @@ func Classify(status int, body string) *core.Failure {
 	// 503 auth_unavailable（只剩数字码，可读说明丢失）。这里改写成 400，
 	// 并提供固定的用户提示。
 	if codeMarker(lower, channelRejectedCode) || core.ContainsAny(lower, channelRejectedMarkers) {
-		return &core.Failure{Kind: core.FailureKindChannelRejected, Status: http.StatusBadRequest,
+		return &core.Failure{Kind: core.FailureKindChannelRejected, Status: status, HostStatus: http.StatusBadRequest,
 			Code: channelRejectedCode, Msg: "WorkBuddy 上游渠道校验拒绝该请求（11128）"}
 	}
 	// 1) 余额耗尽（明确的 402）。
@@ -189,6 +189,8 @@ func creditStreamError(payload string) *core.Failure {
 	if failure.Kind != core.FailureKindHardCredit {
 		return nil
 	}
+	failure.Status = http.StatusOK
+	failure.HostStatus = http.StatusTooManyRequests
 	return failure
 }
 

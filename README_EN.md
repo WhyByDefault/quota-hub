@@ -142,6 +142,25 @@ curl http://localhost:8317/v1/messages \
   -d '{"model":"qodercn-GLM-5.3-Flash","max_tokens":1024,"messages":[{"role":"user","content":"Hello!"}]}'
 ```
 
+#### Upstream chat errors and diagnostics
+
+OpenAI-compatible chat uses the existing HTTP error responses and terminal SSE errors. Upstream failures include a short suggestion and diagnostic ID in `error.message`. Hosts that preserve structured errors also return `error.code`, `error.action`, and `error.request_id`. Clients can continue reading `error.message` and ignore unfamiliar fields. If the host switches channels and succeeds, administrators can still inspect the earlier failed attempt.
+
+| `action` | Suggested response |
+| --- | --- |
+| `reauthenticate` | Ask an administrator to check the upstream credentials and sign in again if needed. |
+| `disable_model` | Check model access and quota. Disable the model if it remains unavailable. |
+| `wait_cooldown` | Wait before trying again. Follow `Retry-After` when present. |
+| `quota_exhausted` | Check available quota or entitlements, or switch models. |
+| `check_request` | Check the model, parameters, or input. Generic upstream HTTP 400 uses this action. |
+| `retry_later` | Try again later or share the diagnostic ID with an administrator. |
+
+`GET /v0/management/plugins/freetier/upstream-errors` requires CPA management authentication and returns `Cache-Control: no-store`. Omit the query to list the latest 256 failed attempts in reverse insertion order, or use `?request_id=<id>` to find one. The ID has 32 lowercase hexadecimal characters. An invalid ID returns HTTP 400. Missing or evicted records yield `records: []`. History lives in memory until the process restarts.
+
+The response is `{"schema_version":1,"records":[...]}`. Each record has `request_id`, UTC `occurred_at`, `vendor_id`, `channel_id`, `category`, `upstream_status`, `upstream_code`, `summary`, `action` and `health`. The upstream HTTP status is a number or `null` and can differ from the status CPA uses for cooldown. A recognized business code is a string, such as `"4011"` on an HTTP 200 SSE stream. An absent or unverified code is `null`. The channel ID uses the same derivation as `summary.accounts[].account_id` and can be empty if the credential identifier is unavailable. Health comes from the current CPA credential snapshot and can be `active`, `unavailable`, `disabled`, `error`, or `unknown`. Reading diagnostics makes no upstream requests. Consumers should ignore unfamiliar fields and enum values.
+
+Members receive the safe error from their own request. Administrators can correlate a record with plugin logs via `request_id`. Plugin diagnostics use fixed summaries and known classifications. CPA's raw request logs are controlled separately by the host's `request-log` setting.
+
 ### 3. Model Aliases and Cross-Provider Routing
 
 In the Models table of the console, click the name in the **Model ID** column or the `✎` icon to set an external model alias. Assigning the same alias to models from different providers (for example setting the flagship models of several providers to `coding-max`) makes the host merge them automatically and perform load balancing and failover across providers.

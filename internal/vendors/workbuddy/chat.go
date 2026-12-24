@@ -207,6 +207,7 @@ func unwrapEnvelope(status int, body string, header http.Header) (json.RawMessag
 // 两者都解析出来交给调用方，由它决定冷却到哪个时刻。
 func enrichClassifyError(status int, body string, header http.Header) *core.Failure {
 	classified := Classify(status, body)
+	classified.Code = core.ReadUpstreamBusinessCode(body)
 	classified.RetryWait = ParseRetryAfter(header, time.Now())
 	classified.ResetAt = ParseRateReset(body)
 	if classified.Kind == core.FailureKindChannelRejected {
@@ -1312,7 +1313,15 @@ func Aggregate(body io.Reader) ([]byte, error) {
 			if failure := creditStreamError(payload); failure != nil {
 				return nil, failure
 			}
-			return nil, fmt.Errorf("WorkBuddy 上游返回流式错误")
+			failure := core.OpenAIExecutionError([]byte(payload))
+			if failure == nil {
+				failure = &core.Failure{Kind: core.FailureKindClient}
+			}
+			failure.Status = http.StatusOK
+			// 聚合错误原先按可重试的 502 交给宿主。
+			failure.HostStatus = http.StatusBadGateway
+			failure.RetryableOverride = core.Bool(true)
+			return nil, failure
 		}
 		validEvents++
 

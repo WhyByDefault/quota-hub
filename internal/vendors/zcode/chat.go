@@ -857,8 +857,12 @@ func (c *streamConverter) feed(event map[string]any, onChunk func([]byte) error)
 		return c.emitFinish("", onChunk)
 
 	case "error":
-		errObj, _ := event["error"].(map[string]any)
-		return fmt.Errorf("上游流式错误: %s", core.FirstNonEmpty(core.RawStringField(errObj, "message"), "unknown"))
+		body, _ := json.Marshal(event)
+		failure := Classify(http.StatusOK, string(body))
+		// 兼容此前流内错误报告给宿主的 502 和轮转语义。
+		failure.HostStatus = http.StatusBadGateway
+		failure.RetryableOverride = core.Bool(true)
+		return failure
 	}
 	return nil
 }
@@ -957,7 +961,10 @@ func classifyEmbeddedError(body []byte) error {
 	}
 	// Anthropic 错误信封：{"type":"error","error":{...}}
 	if envelope.Type == "error" && envelope.Error.Type != "" {
-		return Classify(http.StatusBadRequest, string(trimmed))
+		failure := Classify(http.StatusBadRequest, string(trimmed))
+		failure.HostStatus = failure.HTTPStatus()
+		failure.Status = http.StatusOK
+		return failure
 	}
 	// 业务码信封：有 code 且非 0，且不含 Anthropic 响应标志（content）。
 	if envelope.Code != codeSuccess && envelope.Code != 0 && !bytes.Contains(trimmed, []byte(`"content"`)) {

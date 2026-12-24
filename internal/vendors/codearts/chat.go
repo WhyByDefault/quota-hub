@@ -49,6 +49,7 @@ func Chat(ctx context.Context, baseURL string, req ChatRequest) ([]byte, error) 
 	// HTTP 200 也可能是业务错误信封（{"error_code":"4004","error_msg":...}）：
 	// 原样透传客户端只会拿到一个不符合 OpenAI 契约的响应体。
 	if failure, okFailure := ErrorFromPayload(body); okFailure {
+		failure.Status = resp.StatusCode
 		return nil, dialogueFailure(failure)
 	}
 
@@ -71,23 +72,16 @@ func ChatStream(ctx context.Context, baseURL string, req ChatRequest) (*http.Res
 	return resp, nil
 }
 
-// ForwardStream 逐帧转发上游 SSE，并把业务错误帧翻成 OpenAI 错误帧。
-//
-// 宿主只把 choices 缺失且带 error 对象的帧当成终止错误；上游却在 HTTP 200 的
-// `data:` 帧里直接回 {"error_code":"InferHub.4004.200","error_msg":"benefit not found"}。
-// 原样转发时宿主认不出它，收尾时用「流提前结束」覆盖真实原因（issue #58）。
-// 帧遍历本身复用 hostbridge.ForwardRawSSE，这里只做载荷改写。
+// ForwardStream 把业务错误交给执行器收尾，成功帧仍使用原始载荷。
 func ForwardStream(body io.Reader, emit func([]byte) error) error {
 	return hostbridge.ForwardRawSSE(body, func(payload []byte) error {
-		failure, okFailure := ErrorFromPayload(payload)
-		if !okFailure {
-			return emit(payload)
+		if failure, okFailure := ErrorFromPayload(payload); okFailure {
+			// 既有流式福利错误直接结束当前请求。
+			failure.HostStatus = http.StatusBadRequest
+			failure.RetryableOverride = core.Bool(false)
+			return dialogueFailure(failure)
 		}
-		frame, errFrame := OpenAIErrorFrame(failure)
-		if errFrame != nil {
-			return errFrame
-		}
-		return emit(frame)
+		return emit(payload)
 	})
 }
 

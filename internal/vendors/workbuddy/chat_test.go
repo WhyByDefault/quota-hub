@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -83,6 +84,16 @@ func TestAggregateMergesToolCallDeltas(t *testing.T) {
 // TestAggregateEmptyStreamIsRecognizable 验证空流可被识别。
 //
 // 空流是上游缺陷，需要与「客户端断连」区分开。
+func TestAggregateErrorPreservesHostFallback(t *testing.T) {
+	payload := `data: {"error":{"code":"model_not_found","message":"synthetic-private-detail"}}` + "\n\n"
+	_, err := Aggregate(strings.NewReader(payload))
+	failure, ok := err.(*core.Failure)
+	if !ok || failure.Status != http.StatusOK || failure.HTTPStatus() != http.StatusBadGateway ||
+		!failure.Retryable() || failure.Code != "model_not_found" || strings.Contains(failure.Error(), "synthetic-private") {
+		t.Fatal("聚合错误应保留上游信息、宿主处置和脱敏")
+	}
+}
+
 func TestAggregateEmptyStreamIsRecognizable(t *testing.T) {
 	_, errAggregate := Aggregate(strings.NewReader("data: [DONE]\n\n"))
 	if errAggregate == nil {

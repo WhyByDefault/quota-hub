@@ -96,6 +96,7 @@ type Service struct {
 	quotaCache map[string]quotaResult
 
 	aliasStats         aliasExecutionStats
+	upstreamErrors     upstreamErrorHistory
 	memberCatalogSlots chan struct{}
 
 	// quotaRunMu 保护 quotaRun：非 nil 表示有一轮额度查询正在后台执行。
@@ -136,6 +137,7 @@ func (s *Service) managementRoutes(prefix string) []pluginapi.ManagementRoute {
 		{Method: "GET", Path: prefix + "/clients/export", Description: "导出启用模型别名的客户端配置。"},
 		{Method: "GET", Path: prefix + "/doctor", Description: "只读检查凭证、模型池和配置。"},
 		{Method: "GET", Path: prefix + "/summary", Description: "账号、签到、额度趋势与别名调用汇总。"},
+		{Method: "GET", Path: prefix + upstreamErrorPath, Description: "查询最近的脱敏上游执行错误。"},
 		{Method: "GET", Path: prefix + "/members", Description: "查看成员与访问状态。"},
 		{Method: "POST", Path: prefix + "/members", Description: "邀请成员并签发访问凭证。"},
 		{Method: "POST", Path: prefix + "/members/status", Description: "变更成员访问状态。"},
@@ -212,6 +214,9 @@ func (s *Service) Handle(request []byte) ([]byte, error) {
 
 	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, "/summary"):
 		return core.OKEnvelope(s.summaryResponse(rpc))
+
+	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, upstreamErrorPath):
+		return core.OKEnvelope(s.upstreamErrorsResponse(rpc))
 
 	// 成员路由只注册在 CPA 管理 API 下，由宿主先校验管理密钥。
 	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, "/members"):

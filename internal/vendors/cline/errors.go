@@ -16,6 +16,7 @@ import (
 func Classify(status int, body string) *core.Failure {
 	return &core.Failure{
 		Status: status,
+		Code:   core.ReadUpstreamBusinessCode(body),
 		Msg:    core.Truncate(body, 300),
 		Kind:   core.ClassifyStatus(status),
 	}

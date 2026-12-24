@@ -68,6 +68,7 @@ func Classify(status int, body string) *core.Failure {
 	kind := classifyKind(status, lower, body)
 	return &core.Failure{
 		Status: status,
+		Code:   core.ReadUpstreamBusinessCode(body),
 		Msg:    core.Truncate(errorMessage(body), 300),
 		Kind:   kind,
 	}
@@ -88,6 +89,7 @@ func ClassifyBusiness(status int, code int64, message string) *core.Failure {
 	}
 	return &core.Failure{
 		Status: status,
+		Code:   fmt.Sprintf("%d", code),
 		Msg:    core.Truncate(msg, 300),
 		Kind:   kind,
 	}

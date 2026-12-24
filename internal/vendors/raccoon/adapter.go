@@ -187,7 +187,7 @@ func (v *adapter) Execute(ctx context.Context, cred *core.Credential, req *core.
 		Body:  req.Payload,
 	})
 	if errChat != nil {
-		return nil, core.ToPluginError(errChat)
+		return nil, errChat
 	}
 	return &pluginapi.ExecutorResponse{
 		Payload: payload,
@@ -209,7 +209,7 @@ func (v *adapter) ExecuteStream(ctx context.Context, cred *core.Credential, req 
 		Body:  req.Payload,
 	})
 	if errStream != nil {
-		return core.ToPluginError(errStream)
+		return errStream
 	}
 	defer func() { _ = resp.Body.Close() }()
 	return hostbridge.ForwardRawSSE(resp.Body, sink.Emit)
