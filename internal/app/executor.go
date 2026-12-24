@@ -18,7 +18,6 @@ import (
 
 	"freetier2api-plugin/cpasdk/pluginabi"
 	"freetier2api-plugin/cpasdk/pluginapi"
-	"freetier2api-plugin/internal/admin"
 	"freetier2api-plugin/internal/auth"
 	"freetier2api-plugin/internal/core"
 	"freetier2api-plugin/internal/hostbridge"
@@ -50,13 +49,12 @@ type rpcExecutorStreamResponse struct {
 
 // preparedExecution 汇集一次执行的同步校验结果。
 type preparedExecution struct {
-	rpc          executorRPCRequest
-	vendor       core.Vendor
-	credential   *core.Credential
-	model        string
-	ctx          context.Context
-	admit        func() error
-	verification *admin.MemberVerification
+	rpc        executorRPCRequest
+	vendor     core.Vendor
+	credential *core.Credential
+	model      string
+	ctx        context.Context
+	admit      func() error
 	// modelAliased 报告请求命中了别名：出站前需要把请求体里的模型名一并还原。
 	modelAliased bool
 	alias        string
@@ -94,13 +92,7 @@ func (a *App) handleExecutorExecute(request []byte) ([]byte, error) {
 		}
 		ctx = hostbridge.WithHTTPAdmission(ctx, prepared.admit)
 	}
-	if prepared.verification != nil {
-		ctx = hostbridge.WithCancelableHTTP(ctx)
-	}
 	response, errExecute := prepared.vendor.Execute(ctx, prepared.credential, prepared.executeRequest())
-	if prepared.verification != nil && ctx.Err() != nil {
-		return nil, memberVerificationTimeout()
-	}
 	a.admin.RecordAliasExecution(prepared.alias, prepared.vendor.ID(), errExecute)
 	if errExecute != nil {
 		return nil, core.ToPluginError(errExecute)
@@ -431,13 +423,7 @@ func (a *App) prepareExecution(request []byte) (preparedExecution, error) {
 	// 因此还原必须发生在两者之前。
 	prepared.model, prepared.alias = a.models.ResolveExecutionModel(vendor.ID(), bareModel)
 	prepared.modelAliased = prepared.model != bareModel
-	if prepared.verification != nil {
-		if vendor.ID() != admin.MemberVerificationVendor {
-			return prepared, memberExecutionDenied()
-		}
-		prepared.rpc.Payload = admin.MemberVerificationBody(prepared.model)
-		prepared.modelAliased = false
-	} else if memberBody != nil {
+	if memberBody != nil {
 		// 请求体模型使用已授权的凭证模型，覆盖按请求体选择模型的供应商。
 		memberBody["model"], _ = json.Marshal(prepared.model)
 		prepared.rpc.Payload, _ = json.Marshal(memberBody)

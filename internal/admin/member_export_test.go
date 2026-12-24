@@ -67,7 +67,7 @@ func TestMemberExportContracts(t *testing.T) {
 					t.Fatal("Magpie 应使用 HTTPS 片段并保留模型名")
 				}
 			case "api":
-				if !strings.HasPrefix(snippet.Content, "curl -sS "+base+"/chat/completions ") || !strings.Contains(snippet.Content, "${QUOTA_HUB_KEY:?") ||
+				if !strings.HasPrefix(snippet.Content, "curl -sS '"+base+"/chat/completions' ") || !strings.Contains(snippet.Content, "${QUOTA_HUB_KEY:?") ||
 					!strings.Contains(snippet.Content, `{"model":"z/1+2","messages":[{"role":"user","content":`) || strings.Contains(snippet.Content, "zz") {
 					t.Fatal("最小调用只应使用所选模型")
 				}

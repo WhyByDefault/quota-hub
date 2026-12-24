@@ -96,9 +96,6 @@ type Service struct {
 	quotaCache map[string]quotaResult
 
 	aliasStats         aliasExecutionStats
-	verifying          sync.Map
-	verifications      sync.Map
-	verifySlots        chan struct{}
 	memberCatalogSlots chan struct{}
 
 	// quotaRunMu 保护 quotaRun：非 nil 表示有一轮额度查询正在后台执行。
@@ -112,7 +109,6 @@ func New(deps Deps, registry *core.Registry, pool *auth.Pool, taskService *tasks
 	return &Service{
 		deps: deps, registry: registry, pool: pool, tasks: taskService,
 		quotaCache:         map[string]quotaResult{},
-		verifySlots:        make(chan struct{}, 4),
 		memberCatalogSlots: make(chan struct{}, 16),
 	}
 }

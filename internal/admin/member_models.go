@@ -28,30 +28,24 @@ type MemberModel struct {
 // MemberModels 只读取宿主注册表与本地快照。成员登录、导出、验证和代理共用同一判据。
 // 已发布但刚刚禁用、尚未发布的别名、非本插件模型均不放行。
 func (s *Service) MemberModels(ctx context.Context, member core.Member) ([]MemberModel, error) {
-	models, _, err := s.memberModels(ctx, member, "")
-	return models, err
-}
-
-// memberModels 同时查找可固定用于最小验证的宿主凭证。此凭证 ID 仅供插件内部使用。
-func (s *Service) memberModels(ctx context.Context, member core.Member, verifyModel string) ([]MemberModel, string, error) {
 	if member.Status != core.MemberActive || (member.AllowedModels != nil && len(member.AllowedModels) == 0) {
-		return []MemberModel{}, "", nil
+		return []MemberModel{}, nil
 	}
 	catalog := s.deps.Model()
 	if catalog == nil || s.registry == nil {
-		return nil, "", errors.New("成员模型目录未就绪")
+		return nil, errors.New("成员模型目录未就绪")
 	}
 	raw, err := hostbridge.CallCtx(ctx, pluginabi.MethodHostAuthModels, pluginapi.HostAuthModelsRequest{})
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	var published pluginapi.HostAuthModelsResponse
 	if json.Unmarshal(raw, &published) != nil || published.Credentials == nil {
-		return nil, "", errors.New("宿主模型目录不可用")
+		return nil, errors.New("宿主模型目录不可用")
 	}
 	accounts, err := hostbridge.ListAuths(ctx, hostbridge.CallbackID(ctx), s.registry)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	active := make(map[string]core.HostAuth)
 	for _, account := range accounts {
@@ -60,7 +54,6 @@ func (s *Service) memberModels(ctx context.Context, member core.Member, verifyMo
 		}
 	}
 	byVendor := make(map[string]map[string]bool)
-	var verificationAuth string
 	for _, entry := range published.Credentials {
 		account, ok := active[entry.AuthIndex]
 		if !ok || entry.Provider != core.ProviderKey || len(entry.Models) == 0 {
@@ -90,49 +83,37 @@ func (s *Service) memberModels(ctx context.Context, member core.Member, verifyMo
 				byVendor[vendor.ID()][id] = true
 			}
 		}
-		if vendor.ID() == MemberVerificationVendor && !account.Unavailable && !strings.EqualFold(account.Status, "unavailable") &&
-			entry.ID != "" && verifyModel != "" && slices.Contains(entry.Models, verifyModel) &&
-			(verificationAuth == "" || entry.ID < verificationAuth) {
-			verificationAuth = entry.ID
-		}
 	}
-	results := catalog.memberModels(byVendor)
-	if !slices.ContainsFunc(results, func(m MemberModel) bool {
-		return m.ID == verifyModel && slices.Contains(m.Sources, MemberVerificationVendor)
-	}) {
-		verificationAuth = ""
-	}
-	return results, verificationAuth, ctx.Err()
+	return catalog.memberModels(byVendor), ctx.Err()
 }
 
-func (s *Service) portalMemberModels(ctx context.Context, member core.Member, verifyModel string) ([]MemberModel, string, error) {
+func (s *Service) portalMemberModels(ctx context.Context, member core.Member) ([]MemberModel, error) {
 	select {
 	case s.memberCatalogSlots <- struct{}{}:
 	default:
-		return nil, "", errors.New("成员模型目录查询繁忙")
+		return nil, errors.New("成员模型目录查询繁忙")
 	}
 	type result struct {
 		models []MemberModel
-		authID string
 		err    error
 	}
 	done := make(chan result, 1)
 	if !hostbridge.StartScopedWork(func() {
-		models, authID, err := s.memberModels(ctx, member, verifyModel)
+		models, err := s.MemberModels(ctx, member)
 		<-s.memberCatalogSlots
-		done <- result{models, authID, err}
+		done <- result{models, err}
 	}) {
 		<-s.memberCatalogSlots
-		return nil, "", errors.New("成员模型目录不可用")
+		return nil, errors.New("成员模型目录不可用")
 	}
 	select {
 	case got := <-done:
 		if ctx.Err() != nil {
-			return nil, "", ctx.Err()
+			return nil, ctx.Err()
 		}
-		return got.models, got.authID, got.err
+		return got.models, got.err
 	case <-ctx.Done():
-		return nil, "", ctx.Err()
+		return nil, ctx.Err()
 	}
 }
 

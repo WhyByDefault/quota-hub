@@ -132,7 +132,7 @@ func buildMemberSnippet(client, selected, base, language string, models []Member
 		snippet.Content = "https://usemagpie.ai/import#name=Quota%20Hub&chat=" + url.QueryEscape(base) + "&models=" + strings.Join(ids, ",")
 	case "api":
 		snippet.Name, snippet.Filename, snippet.Format = text("直接 API", "Direct API"), "request.sh", "shell"
-		snippet.Instructions = text("在终端设置 QUOTA_HUB_KEY，核对地址后用 sh 执行。仅请求所选模型。", "Set QUOTA_HUB_KEY in your shell, check the address and run with sh. Only the selected model is requested.")
+		snippet.Instructions = text("先在本机终端设置环境变量 QUOTA_HUB_KEY。命令已填入当前接入地址和所选模型，换部署或模型时替换对应值。", "Set the QUOTA_HUB_KEY environment variable in your local shell. The command uses the current base URL and selected model. Replace those values if you change deployments or models.")
 		type message struct {
 			Role    string `json:"role"`
 			Content string `json:"content"`
@@ -143,7 +143,7 @@ func buildMemberSnippet(client, selected, base, language string, models []Member
 			MaxTokens int       `json:"max_tokens"`
 		}{selected, []message{{"user", text("你好", "Hello")}}, 1})
 		snippet.Content = strings.Join([]string{
-			"curl -sS " + base + "/chat/completions",
+			"curl -sS '" + base + "/chat/completions' -i -g",
 			"  -H \"Authorization: Bearer ${QUOTA_HUB_KEY:?" + text("请先设置成员密钥", "Set your member key first") + "}\"",
 			"  -H \"Content-Type: application/json\"",
 			"  -d '" + strings.ReplaceAll(string(data), "'", "'\"'\"'") + "'",

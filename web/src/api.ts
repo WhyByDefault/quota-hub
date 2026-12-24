@@ -26,10 +26,9 @@ export interface Snippet {
   content: string
   fields?: { label: string; value: string; copyable: boolean }[]
 }
-export interface Verification { ok: true; latency_ms: number }
 
 const signedOut = ['invalid_key', 'session_expired', 'disabled', 'revoked', 'unavailable', 'forbidden'] as const
-const errors = [...signedOut, 'bad_request', 'load_failed', 'verify_failed', 'manual_verification', 'model_unavailable',
+const errors = [...signedOut, 'bad_request', 'load_failed', 'model_unavailable',
   'quota_exhausted', 'rate_limited', 'timeout'] as const satisfies readonly Message[]
 export type Failure = typeof errors[number]
 
@@ -68,13 +67,12 @@ export function endpoints(location: Pick<Location, 'origin' | 'pathname'>) {
 type Endpoint = 'login' | 'me' | 'export' | 'verify' | 'logout'
 type Query = { client: Client; model: string; lang?: Language }
 
-async function request<T>(route: Endpoint, token: string, signal: AbortSignal, query?: Query, sequence?: number): Promise<T> {
+async function request<T>(route: Endpoint, token: string, signal: AbortSignal, query?: Query): Promise<T> {
   const { api, base } = endpoints(window.location)
   const search = query ? '?' + new URLSearchParams(query) : ''
   const headers: Record<string, string> = { Authorization: 'Bearer ' + token, 'X-Quota-Hub-Base': base }
-  if (sequence) headers['X-Quota-Hub-Verify'] = String(sequence)
-  const timeout = AbortSignal.timeout(route === 'verify' ? 25000 : 12000)
-  const fallback = route === 'verify' ? 'verify_failed' : 'load_failed'
+  const timeout = AbortSignal.timeout(route === 'verify' ? 22000 : 12000)
+  const fallback = 'load_failed'
   try {
     const response = await fetch(api + '/' + route + search, {
       mode: 'same-origin', cache: 'no-store', credentials: 'omit', redirect: 'error',
@@ -110,7 +108,6 @@ export async function signIn(key: string, signal: AbortSignal, onExpired: (reaso
 
 function createSession(token: string, seconds: number, onExpired: (reason: Failure) => void) {
   const lifetime = new AbortController()
-  let sequence = 0
   const expiresAt = Date.now() + seconds * 1000
   const close = () => {
     if (!token) return
@@ -121,8 +118,7 @@ function createSession(token: string, seconds: number, onExpired: (reason: Failu
   async function read<T>(route: Endpoint, signal: AbortSignal, query?: Query): Promise<T> {
     try {
       if (!token || Date.now() >= expiresAt) throw new RequestError('session_expired')
-      const response = await request<T>(route, token, AbortSignal.any([lifetime.signal, signal]), query,
-        route === 'verify' ? ++sequence : undefined)
+      const response = await request<T>(route, token, AbortSignal.any([lifetime.signal, signal]), query)
       if (lifetime.signal.aborted || Date.now() >= expiresAt) throw new RequestError('session_expired')
       return response
     } catch (error) {
@@ -134,6 +130,18 @@ function createSession(token: string, seconds: number, onExpired: (reason: Failu
       throw error
     }
   }
+  async function readSnippet(route: 'export' | 'verify', selection: Selection, lang: Language, signal: AbortSignal) {
+    const data = await read<Snippet>(route, signal, { client: selection.client, model: selection.model, lang })
+    if (data.id !== selection.client || data.model !== selection.model ||
+        data.base_url !== endpoints(window.location).base || typeof data.content !== 'string' || !data.content ||
+        typeof data.filename !== 'string' || !/^[a-z0-9-]+\.(json|txt|sh)$/.test(data.filename) ||
+        typeof data.instructions !== 'string' || /qh-(member|session)-[a-f0-9]{64}/i.test(JSON.stringify(data)) ||
+        (data.fields !== undefined && (!Array.isArray(data.fields) || !data.fields.every(field =>
+          field && typeof field.label === 'string' && typeof field.value === 'string' && typeof field.copyable === 'boolean')))) {
+      throw new RequestError('load_failed')
+    }
+    return data
+  }
   return {
     close, expiresAt,
     async profile(signal: AbortSignal) {
@@ -142,22 +150,11 @@ function createSession(token: string, seconds: number, onExpired: (reason: Failu
           !Array.isArray(data.models) || !data.models.every(validModel)) throw new RequestError('load_failed')
       return data
     },
-    async preview(selection: Selection, lang: Language, signal: AbortSignal) {
-      const data = await read<Snippet>('export', signal, { client: selection.client, model: selection.model, lang })
-      if (data.id !== selection.client || data.model !== selection.model ||
-          data.base_url !== endpoints(window.location).base || typeof data.content !== 'string' || !data.content ||
-          typeof data.filename !== 'string' || !/^[a-z0-9-]+\.(json|txt|sh)$/.test(data.filename) ||
-          typeof data.instructions !== 'string' || /qh-(member|session)-[a-f0-9]{64}/i.test(JSON.stringify(data)) ||
-          (data.fields !== undefined && (!Array.isArray(data.fields) || !data.fields.every(field =>
-            field && typeof field.label === 'string' && typeof field.value === 'string' && typeof field.copyable === 'boolean')))) {
-        throw new RequestError('load_failed')
-      }
-      return data
+    preview(selection: Selection, lang: Language, signal: AbortSignal) {
+      return readSnippet('export', selection, lang, signal)
     },
-    async verify(selection: Selection, signal: AbortSignal) {
-      const data = await read<Verification>('verify', signal, { client: selection.client, model: selection.model })
-      if (data.ok !== true || !Number.isFinite(data.latency_ms) || data.latency_ms < 0) throw new RequestError('verify_failed')
-      return data
+    verificationGuide(model: string, lang: Language, signal: AbortSignal) {
+      return readSnippet('verify', { client: 'api', model }, lang, signal)
     },
   }
 }

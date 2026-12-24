@@ -2,7 +2,6 @@ package state
 
 import (
 	"encoding/hex"
-	"errors"
 	"strings"
 	"time"
 
@@ -14,13 +13,10 @@ const (
 	maxSessionsPerMember = 8
 )
 
-var ErrVerificationReplay = errors.New("请勿重复提交验证请求")
-
 // 会话只活在本实例的内存中。每次按当前凭证摘要重新取成员，不复制一份长期有效的权限。
 type memberSession struct {
-	keyDigest        string
-	expires          time.Time
-	lastVerification uint64
+	keyDigest string
+	expires   time.Time
 }
 
 func (s *MemberStore) Login(key string, now time.Time) (core.Member, string, error) {
@@ -60,9 +56,8 @@ func (s *MemberStore) Login(key string, now time.Time) (core.Member, string, err
 	return member.Clone(), token, nil
 }
 
-// Session 每次检查有效期、轮换和当前状态。验证序号由本次登录从 1 递增，
-// 防止浏览器或中间代理重发同一个 GET 时重复消耗额度。
-func (s *MemberStore) Session(token string, now time.Time, verification uint64) (core.Member, error) {
+// Session 每次检查有效期、轮换和当前状态。
+func (s *MemberStore) Session(token string, now time.Time) (core.Member, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.snapshot == nil {
@@ -74,13 +69,6 @@ func (s *MemberStore) Session(token string, now time.Time, verification uint64) 
 	if !exists || !found || !now.Before(item.expires) {
 		delete(s.sessions, id)
 		return core.Member{}, ErrMemberNotFound
-	}
-	if verification != 0 && member.Status == core.MemberActive {
-		if verification <= item.lastVerification {
-			return core.Member{}, ErrVerificationReplay
-		}
-		item.lastVerification = verification
-		s.sessions[id] = item
 	}
 	return member.Clone(), nil
 }

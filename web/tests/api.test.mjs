@@ -52,23 +52,24 @@ test('从当前部署推导地址，保留反向代理子路径', () => {
   assert.equal(endpoints({ ...location, pathname: '/' }).base, 'https://quota.example/v1')
 })
 
-test('仅登录使用原始 Key，导出和验证携带当前模型、客户端和递增序号', async t => {
-  const answers = { login, me: profile, export: snippet, verify: { ok: true, latency_ms: 2 }, logout: {} }
+test('仅登录使用原始 Key，导出和验证指引携带当前模型、客户端和语言', async t => {
+  const answers = { login, me: profile, export: snippet, verify: snippet, logout: {} }
   const { start, calls } = fixture(t, route => answers[route])
   await assert.rejects(signIn('invalid', signal, assert.fail), hasCode('invalid_key'))
   assert.equal(calls.length, 0)
   const session = await start()
   assert.deepEqual(await session.profile(signal), profile)
   assert.deepEqual(await session.preview(choice, 'en', signal), snippet)
-  assert.equal((await session.verify(choice, signal)).latency_ms, 2)
-  await session.verify(choice, signal)
+  assert.deepEqual(await session.verificationGuide(choice.model, 'zh', signal), snippet)
+  await session.verificationGuide(choice.model, 'en', signal)
   session.close()
   session.close()
   await assert.rejects(session.profile(signal), hasCode('session_expired'))
   assert.deepEqual(calls.map(c => c.route), ['login', 'me', 'export', 'verify', 'verify', 'logout'])
   assert.deepEqual(Object.fromEntries(calls[2].query), { ...choice, lang: 'en' })
-  assert.deepEqual(Object.fromEntries(calls[3].query), choice)
-  assert.deepEqual(calls.slice(3, 5).map(c => c.init.headers['X-Quota-Hub-Verify']), ['1', '2'])
+  assert.deepEqual(Object.fromEntries(calls[3].query), { ...choice, lang: 'zh' })
+  assert.deepEqual(Object.fromEntries(calls[4].query), { ...choice, lang: 'en' })
+  assert.ok(calls.every(call => call.init.method === undefined && !('X-Quota-Hub-Verify' in call.init.headers)))
 })
 
 test('拒绝畸形登录、跨模型片段、密钥回显、错误文件名和不可显示的数据', async t => {
@@ -83,11 +84,12 @@ test('拒绝畸形登录、跨模型片段、密钥回显、错误文件名和�
     { base_url: 'https://wrong.example' }, { filename: '../a.sh' }, { fields: [{}] }, { instructions: {} }]) {
     data = { ...snippet, ...patch }
     await assert.rejects(session.preview(choice, 'en', signal), hasCode('load_failed'))
+    await assert.rejects(session.verificationGuide(choice.model, 'en', signal), hasCode('load_failed'))
   }
   data = { ...profile, models: [{ ...model, min_rate: '0' }] }
   await assert.rejects(session.profile(signal), hasCode('load_failed'))
   data = { ok: true, latency_ms: -1 }
-  await assert.rejects(session.verify(choice, signal), hasCode('verify_failed'))
+  await assert.rejects(session.verificationGuide(choice.model, 'en', signal), hasCode('load_failed'))
 })
 
 test('中英文使用同一状态码，限流和超时可重试，拒绝回显未知错误原文', async t => {
@@ -97,12 +99,11 @@ test('中英文使用同一状态码，限流和超时可重试，拒绝回显�
   const session = await start()
   for (const [httpCode, reason, expected] of [
     [429, '', 'rate_limited'], [504, '', 'timeout'], [402, '', 'quota_exhausted'],
-    [422, 'manual_verification', 'manual_verification'],
-    [403, 'model_unavailable', 'model_unavailable'], [502, 'private', 'verify_failed'],
+    [403, 'model_unavailable', 'model_unavailable'], [502, 'private', 'load_failed'],
   ]) {
     status = httpCode
     code = reason
-    await assert.rejects(session.verify(choice, signal), hasCode(expected))
+    await assert.rejects(session.verificationGuide(choice.model, 'en', signal), hasCode(expected))
     assert.ok(translate('zh')(expected))
     assert.ok(translate('en')(expected))
     assert.notEqual(translate('zh')(expected), translate('en')(expected))

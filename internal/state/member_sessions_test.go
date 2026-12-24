@@ -63,7 +63,7 @@ func TestMemberGrantsSurviveReloadAndAreImmutable(t *testing.T) {
 	}
 }
 
-func TestMemberSessionLifecycleAndReplay(t *testing.T) {
+func TestMemberSessionLifecycle(t *testing.T) {
 	now := time.Unix(200, 0)
 	dir := t.TempDir()
 	store := newTestMemberStore(t, dir)
@@ -84,7 +84,7 @@ func TestMemberSessionLifecycleAndReplay(t *testing.T) {
 	}
 	deny := func(token string) {
 		t.Helper()
-		if _, err := store.Session(token, now, 0); !errors.Is(err, ErrMemberNotFound) {
+		if _, err := store.Session(token, now); !errors.Is(err, ErrMemberNotFound) {
 			t.Fatal("已失效的会话仍被接受", err)
 		}
 	}
@@ -93,30 +93,24 @@ func TestMemberSessionLifecycleAndReplay(t *testing.T) {
 		t.Fatal("会话不能签发会话")
 	}
 	deny(key)
-	m, err := store.Session(token, now, 1)
+	m, err := store.Session(token, now)
 	if err != nil || !m.Allows("first") || m.Allows("second") {
 		t.Fatal("会话未使用当前授权", err)
 	}
 	m.AllowedModels[0] = "second"
-	if _, err := store.Session(token, now, 1); !errors.Is(err, ErrVerificationReplay) {
-		t.Fatal("不应接受重放验证")
+	if m, err := store.Session(token, now); err != nil || !m.Allows("first") {
+		t.Fatal("会话必须返回当前授权的副本", err)
 	}
-	if m, err := store.Session(token, now, 3); err != nil || !m.Allows("first") {
-		t.Fatal("可跳过已中断的序号", err)
-	}
-	if _, err := store.Session(token, now, 2); !errors.Is(err, ErrVerificationReplay) {
-		t.Fatal("旧序号应拒绝")
-	}
-	if _, err := newTestMemberStore(t, dir).Session(token, now, 0); !errors.Is(err, ErrMemberNotFound) {
+	if _, err := newTestMemberStore(t, dir).Session(token, now); !errors.Is(err, ErrMemberNotFound) {
 		t.Fatal("重启不得恢复会话")
 	}
 	if raw, err := os.ReadFile(filepath.Join(dir, memberFile)); err != nil || strings.Contains(string(raw), token) || strings.Contains(string(raw), memberKeyDigest(token)) {
 		t.Fatal("会话或其摘要不应持久化")
 	}
-	if _, err := store.Session(token, now.Add(MemberSessionTTL-time.Nanosecond), 0); err != nil {
+	if _, err := store.Session(token, now.Add(MemberSessionTTL-time.Nanosecond)); err != nil {
 		t.Fatal("到期之前应可用", err)
 	}
-	if _, err := store.Session(token, now.Add(MemberSessionTTL), 0); !errors.Is(err, ErrMemberNotFound) {
+	if _, err := store.Session(token, now.Add(MemberSessionTTL)); !errors.Is(err, ErrMemberNotFound) {
 		t.Fatal("不得续用过期会话")
 	}
 	token = login(key)
@@ -142,7 +136,7 @@ func TestMemberSessionLifecycleAndReplay(t *testing.T) {
 		if inactive, token, err := store.Login(key, now); err != nil || token != "" || inactive.Status != status {
 			t.Fatal("失效凭证不得换取会话")
 		}
-		if m, err := store.Session(token, now, 0); err != nil || m.Status != status || m.Allows("first") {
+		if m, err := store.Session(token, now); err != nil || m.Status != status || m.Allows("first") {
 			t.Fatal("旧会话应反映最新拒绝原因")
 		}
 		if status == core.MemberDisabled {
@@ -173,7 +167,7 @@ func TestMemberRotationCommitsScopesAndSessionsTogether(t *testing.T) {
 		t.Fatal("轮换失败不得发出新密钥")
 	}
 	store.path = file
-	if m, err := store.Session(token, now, 0); err != nil || !reflect.DeepEqual(m, member) {
+	if m, err := store.Session(token, now); err != nil || !reflect.DeepEqual(m, member) {
 		t.Fatal("写入失败不得改变会话或权限")
 	}
 	if _, key, err := store.RotateKey(member.ID, core.MemberModels{"duplicate", "duplicate"}); !errors.Is(err, core.ErrMemberModels) || key != "" {
@@ -183,7 +177,7 @@ func TestMemberRotationCommitsScopesAndSessionsTogether(t *testing.T) {
 	if err != nil || m.Allows("first") {
 		t.Fatal("轮换应能收回全部模型", err)
 	}
-	if _, err := store.Session(token, now, 0); !errors.Is(err, ErrMemberNotFound) {
+	if _, err := store.Session(token, now); !errors.Is(err, ErrMemberNotFound) {
 		t.Fatal("旧会话应失效")
 	}
 	if m, found, err := newTestMemberStore(t, dir).Authenticate(key); err != nil || !found || m.Allows("first") {

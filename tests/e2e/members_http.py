@@ -3,7 +3,6 @@
 import hashlib
 import http.client
 import json
-import select
 import subprocess
 import threading
 import time
@@ -23,6 +22,7 @@ OTHER = "autoclawcn-other-model"
 CLINE_OFFICIAL = "fixture/connection-model"
 CLINE_MODEL = "cline-" + CLINE_OFFICIAL
 CLINE_CHAT = "/cline/chat/completions"
+CLINE_REDIRECT = "/cline/redirect-target"
 HOST_PORT = 18317
 CONNECT = "/v0/resource/plugins/freetier/connect"
 BASE = f"http://127.0.0.1:{HOST_PORT}/v1"
@@ -33,13 +33,10 @@ class Upstream(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), UpstreamHandler)
         self.calls = 0
         self.last_request = None
-        self.failure = None
         self.lock = threading.Lock()
         self.stream_started = threading.Event()
         self.release_stream = threading.Event()
-        self.stall_verification = False
-        self.verification_disconnected = threading.Event()
-        self.cline_accounts = []
+        self.redirect_status = None
 
     def chat_count(self):
         with self.lock:
@@ -79,22 +76,16 @@ class UpstreamHandler(BaseHTTPRequestHandler):
         # 每次 POST 都计数，即使负向场景意外打到错误的上游路径。
         with self.server.lock:
             self.server.calls += 1
-        if self.path not in (UPSTREAM_PREFIX + "autoclaw/v1/chat/completions", CLINE_CHAT):
+        if self.path not in (UPSTREAM_PREFIX + "autoclaw/v1/chat/completions", CLINE_CHAT, CLINE_REDIRECT):
             self.send_error(404)
             return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.last_request = request
-        if self.path == CLINE_CHAT:
-            with self.server.lock:
-                self.server.cline_accounts.append(self.headers.get("Authorization"))
-            if self.server.stall_verification:
-                readable, _, _ = select.select([self.connection], [], [], 25)
-                if readable and not self.connection.recv(1):
-                    self.server.verification_disconnected.set()
-                return
-        if self.server.failure:
-            status, reason = self.server.failure
-            self.send_json({"error": {"message": reason + " internal-private", "type": reason}}, status)
+        if self.path == CLINE_CHAT and self.server.redirect_status:
+            self.send_response(self.server.redirect_status)
+            self.send_header("Location", CLINE_REDIRECT)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
         reply = {"id": "chatcmpl-fixture", "created": 1, "model": "fixture-model"}
         if not request.get("stream"):
@@ -392,8 +383,7 @@ def verify_connect(upstream):
             assert key not in export["content"] and other_key not in export["content"]
         before = upstream.chat_count()
         portal("export?client=api&model=" + OTHER, token, 403)
-        portal("verify?client=api&model=" + OTHER, token, 403, 1)
-        portal("verify?client=api&model=" + MODEL, token, 400)
+        portal("verify?client=api&model=" + OTHER, token, 403)
         assert chat(key, model=OTHER)[0] == 403
         assert chat(other_key, model=MODEL)[0] == 403
         for route, body in (
@@ -408,15 +398,14 @@ def verify_connect(upstream):
             assert status == 403, f"未授权模型在 {route} 收到 HTTP {status}"
         assert chat(token)[0] == 401
         assert upstream.chat_count() == before, "拒绝请求触达了上游"
-        manual = portal("verify?client=api&model=" + MODEL, token, 422, 2)
-        assert manual == {"ok": False, "code": "manual_verification"}
-        assert '"max_tokens":1' in portal("export?client=api&model=" + MODEL, token)["content"]
-        portal("verify?client=api&model=" + MODEL, token, 429, 2)
-        assert upstream.chat_count() == before, "手动验证的渠道不应自动出站"
+        guide = portal("verify?client=api&model=" + MODEL, token)
+        assert guide == portal("export?client=api&model=" + MODEL, token)
+        assert '"max_tokens":1' in guide["content"]
+        assert upstream.chat_count() == before, "读取最小调用示例时不应出站"
         change_status(a["member"], "disabled")
         assert portal("me", token, 403)["code"] == "disabled"
         assert portal("login", key, 403)["code"] == "disabled"
-        portal("verify?client=api&model=" + MODEL, token, 403, 3)
+        assert portal("verify?client=api&model=" + MODEL, token, 403)["code"] == "disabled"
         change_status(a["member"], "active")
         portal("me", token, 401)
         restored = portal("login", key)["token"]
@@ -427,7 +416,7 @@ def verify_connect(upstream):
         empty_token = portal("login", empty_key)["token"]
         assert portal("me", empty_token)["models"] == [] and member_models(empty_key) == []
         portal("export?client=api&model=" + MODEL, empty_token, 403)
-        portal("verify?client=api&model=" + MODEL, empty_token, 403, 1)
+        assert portal("verify?client=api&model=" + MODEL, empty_token, 403)["code"] == "model_unavailable"
         assert chat(empty_key)[0] == 403
         assert upstream.chat_count() == before
     with running_host():
@@ -437,35 +426,11 @@ def verify_connect(upstream):
         change_status(b["member"], "revoked")
         assert portal("export?client=api&model=" + OTHER, session, 403)["code"] == "revoked"
         assert portal("login", other_key, 403)["code"] == "revoked"
+        assert portal("verify?client=api&model=" + OTHER, session, 403)["code"] == "revoked"
         assert upstream.chat_count() == before
     for file in (Path("host.log"), Path("state/members.json"), *Path("logs").glob("*.log")):
         data = file.read_bytes()
         assert all(k.encode() not in data for k in (key, other_key, token, restored, empty_key, empty_token, session)), "日志或成员文件含凭证"
-
-
-def verify_errors(upstream):
-    with running_host():
-        # 普通 CPA 调用可用同模型的两条模拟凭证。开启宿主重试，确认验证的
-        # 单次调用来自插件约束，并非测试环境只有一个可尝试账号。
-        before = len(upstream.cline_accounts)
-        upstream.failure = (503, "fixture_unavailable")
-        try:
-            assert chat(NATIVE_KEY, model=CLINE_MODEL)[0] == 503
-            assert len(set(upstream.cline_accounts[before:])) == 2, "普通调用没有按两条凭证回退"
-        finally:
-            upstream.failure = None
-    for code, reason, expected in ((429, "rate_limit", "rate_limited"), (402, "insufficient_quota", "quota_exhausted")):
-        with running_host():
-            upstream.failure = (code, reason)
-            invited = management("失败映射", "POST", 201, body={"display_name": f"error-{code}"})
-            token = portal("login", invited["api_key"])["token"]
-            before = upstream.chat_count()
-            response = portal("verify?client=opencode&model=" + CLINE_MODEL, token, code, 1)
-            assert response == {"ok": False, "code": expected}, "验证失败应仅返回受控分类"
-            assert upstream.chat_count() == before + 1, "一次失败验证不应重复消费"
-            assert upstream.last_request["model"] == CLINE_OFFICIAL and upstream.last_request["max_tokens"] == 1
-            assert upstream.last_request["messages"] == [{"role": "user", "content": "Reply only OK."}]
-            upstream.failure = None
 
 
 def verify_model_boundary(upstream):
@@ -490,25 +455,29 @@ def verify_model_boundary(upstream):
     print("PASS: 成员模型字段唯一性与实际出站模型（图片感知开、关）", flush=True)
 
 
-def verify_timeout_and_retry(upstream):
+def verify_guidance_ignores_upstream_redirects(upstream):
     with running_host():
-        invited = management("验证超时", "POST", 201, body={"display_name": "verification-timeout"})
+        invited = management("手动验证", "POST", 201, body={
+            "display_name": "verification-guide", "allowed_models": [CLINE_MODEL],
+        })
         token = portal("login", invited["api_key"])["token"]
         action = "verify?client=api&model=" + CLINE_MODEL
-        before = upstream.chat_count()
-        upstream.stall_verification = True
-        start = time.monotonic()
-        try:
-            assert portal(action, token, 504, 1)["code"] == "timeout"
-            assert 18 < time.monotonic() - start < 24, "超时应使用 20 秒总预算"
-            assert upstream.verification_disconnected.wait(timeout=3), "到期后 CPA 未取消实际上游连接"
-            assert upstream.chat_count() == before + 1, "超时验证至多出站一次"
-        finally:
-            upstream.stall_verification = False
-        verified = portal(action, token, 200, 2)
-        assert verified["ok"] and verified["latency_ms"] >= 0
-        assert upstream.chat_count() == before + 2 and upstream.last_request["max_tokens"] == 1
-    print("PASS: 验证失败最多一次尝试、实际取消、名额释放与重试", flush=True)
+        for status, language in ((307, "zh"), (308, "en")):
+            upstream.redirect_status = status
+            before = upstream.chat_count()
+            try:
+                # 旧版页面即使携带验证序号，也只会收到可复制的指引。
+                guide = portal(action + "&lang=" + language, token, sequence=1)
+                assert guide["id"] == "api" and guide["model"] == CLINE_MODEL and guide["base_url"] == BASE
+                assert '${QUOTA_HUB_KEY:?' in guide["content"] and '"max_tokens":1' in guide["content"]
+                assert BASE + "/chat/completions' -i" in guide["content"]
+                assert invited["api_key"] not in guide["content"] and "latency_ms" not in guide
+                assert portal("verify?client=api&model=" + OTHER, token, 403)["code"] == "model_unavailable"
+                assert portal(action, None, 401)["code"] == "session_expired"
+                assert upstream.chat_count() == before, f"配置 HTTP {status} 时验证入口触达了模拟上游"
+            finally:
+                upstream.redirect_status = None
+    print("PASS: 同源 307/308 场景验证入口返回最小调用示例，两条路径均零上游 POST", flush=True)
 
 
 if __name__ == "__main__":
@@ -519,11 +488,10 @@ if __name__ == "__main__":
         try:
             verify_members(upstream)
             verify_connect(upstream)
-            verify_errors(upstream)
             verify_model_boundary(upstream)
-            verify_timeout_and_retry(upstream)
+            verify_guidance_ignores_upstream_redirects(upstream)
         finally:
             upstream.shutdown()
             thread.join()
     print("PASS CPA 成员宿主回归：管理鉴权、签发与轮换、禁用与撤销、在途 SSE、重启与存储脱敏")
-    print("PASS CPA 首次接入：登录、模型交集、越权零上游、五类配置、验证去重、错误映射、会话失效")
+    print("PASS CPA 首次接入：登录、模型交集、越权零上游、五类配置、最小调用示例、错误分类、会话失效")

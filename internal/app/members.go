@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"freetier2api-plugin/cpasdk/pluginapi"
-	"freetier2api-plugin/internal/admin"
 	"freetier2api-plugin/internal/core"
 	"freetier2api-plugin/internal/hostbridge"
 )
@@ -89,36 +88,10 @@ func memberExecutionDenied() error {
 	return core.NewPluginError("permission_error", "Member model access unavailable", http.StatusForbidden)
 }
 
-func memberVerificationTimeout() error {
-	return core.NewPluginError("timeout", "Member verification expired", http.StatusGatewayTimeout)
-}
-
 func (a *App) prepareMemberExecution(p *preparedExecution) (map[string]json.RawMessage, error) {
 	rpc := &p.rpc
 	scope, _ := rpc.Metadata[pluginapi.CallerScopeMetadataKey].(string)
 	p.ctx = hostbridge.WithCallbackID(context.Background(), rpc.HostCallbackID)
-	if strings.HasPrefix(scope, admin.MemberVerificationScopePrefix) {
-		if rpc.Stream || rpc.StreamID != "" || rpc.AuthProvider != providerKey {
-			return nil, memberExecutionDenied()
-		}
-		check := a.admin.ClaimMemberVerification(scope, rpc.Model, rpc.AuthID)
-		if check == nil {
-			return nil, memberExecutionDenied()
-		}
-		p.verification = check
-		ctx := hostbridge.WithCallbackID(check.Context, rpc.HostCallbackID)
-		p.ctx = ctx
-		p.admit = func() error {
-			if ctx.Err() != nil {
-				return memberVerificationTimeout()
-			}
-			if !a.Config().MembersEnabled || !check.Allowed() {
-				return memberExecutionDenied()
-			}
-			return nil
-		}
-		return nil, p.admit()
-	}
 
 	member, handled := a.memberForRequest(scope, rpc.Headers)
 	if !handled {

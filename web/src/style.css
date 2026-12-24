@@ -138,7 +138,7 @@ body:has(dialog[open]) { overflow: hidden; }
 .info code { flex: 1 1 180px; }
 .info .link { margin-left: auto; }
 .preview p { margin-top: 14px; }
-.preview pre, .fields {
+.preview pre, .fields, .verify pre {
   margin: 16px 0;
   padding: 14px;
   color: #c7caff;
@@ -147,13 +147,20 @@ body:has(dialog[open]) { overflow: hidden; }
   max-height: 54dvh;
   overflow: auto;
 }
-.preview pre { white-space: pre-wrap; }
+.preview pre, .verify pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .fields > .row { padding: 6px 0; }
 .fields > .row + .row { border-top: 1px solid var(--edge); }
 .fields code { display: block; white-space: pre-wrap; }
 .fields .row > div { flex: 1 1 156px; }
-.check { display: grid; gap: 14px; }
-.check [role=status]:empty { margin-top: -14px; }
+.verify { min-width: 0; }
+.verify h3 { margin: 0; font-size: 14px; }
+.verify pre { margin: 0; }
+.verify .confirm { justify-self: start; }
+.verify [role=status]:empty { display: none; }
+.return-list { display: grid; gap: 8px; margin: 0; }
+.return-list > div { display: grid; grid-template-columns: minmax(4ch, auto) minmax(0, 1fr); gap: 10px; }
+.return-list dt { color: var(--fg); }
+.return-list dd { margin: 0; color: var(--muted); }
 .manual { grid-column: 1 / -1; }
 .manual textarea { height: 130px; padding: 10px; resize: vertical; }
 .toast {

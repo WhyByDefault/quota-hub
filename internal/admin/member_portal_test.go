@@ -209,9 +209,9 @@ func TestMemberPortalBoundaryAndFreshIdentity(t *testing.T) {
 	call("me", token, http.Header{"X-Quota-Hub-Base": {base, base}}, 400)
 	call("me?id="+other.ID, token, nil, 400)
 	call("export?model=available&model=another&client=api", token, nil, 400)
-	call("verify?model=available&client=api", token, nil, 400)
+	call("verify?model=available&client=api", token, http.Header{"X-Quota-Hub-Base": {"file:///v1"}}, 400)
 	call("export?model=another&client=api", token, nil, 403)
-	call("verify?model=another&client=api", token, http.Header{"X-Quota-Hub-Verify": {"1"}}, 403)
+	call("verify?model=another&client=api", token, nil, 403)
 	call("export?model=available&client=unknown", token, nil, 400)
 	if count != 0 {
 		t.Fatal("身份、参数与授权校验应在查询宿主之前进行")
@@ -221,10 +221,17 @@ func TestMemberPortalBoundaryAndFreshIdentity(t *testing.T) {
 		t.Fatal("未返回本人和授权模型")
 	}
 	call("export?model=available&client=opencode", token, nil, 200)
+	guide := call("verify?model=available&client=opencode&lang=en", token, nil, 200)
+	var command memberSnippet
+	if json.Unmarshal([]byte(guide), &command) != nil || command.ID != "api" || command.Model != "available" ||
+		command.BaseURL != base || !strings.Contains(command.Content, "${QUOTA_HUB_KEY:?") ||
+		!strings.Contains(command.Content, base+"/chat/completions' -i") || !strings.Contains(command.Instructions, "base URL") {
+		t.Fatal("验证入口应返回授权模型的最小调用示例及英文指引")
+	}
 	mode = "broken"
 	call("export?model=available&client=opencode", token, nil, 503)
 	mode = "disable"
-	if !strings.Contains(call("verify?model=available&client=api", token, http.Header{"X-Quota-Hub-Verify": {"2"}}, 403), "disabled") {
+	if !strings.Contains(call("verify?model=available&client=api", token, nil, 403), "disabled") {
 		t.Fatal("未及时发现禁用")
 	}
 	call("export?model=available&client=opencode", token, nil, 403)

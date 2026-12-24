@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -68,8 +67,6 @@ func connectionIdentityError(member core.Member, err error, login bool) pluginap
 			return connectionError(http.StatusUnauthorized, "invalid_key")
 		}
 		return connectionError(http.StatusUnauthorized, "session_expired")
-	case errors.Is(err, state.ErrVerificationReplay):
-		return connectionError(http.StatusTooManyRequests, "rate_limited")
 	case err != nil:
 		return connectionError(http.StatusServiceUnavailable, "unavailable")
 	case member.Status == core.MemberDisabled:
@@ -112,7 +109,7 @@ func (s *Service) handleConnection(req pluginapi.ManagementRequest, callbackID s
 	}
 	for key, values := range req.Query {
 		if len(values) != 1 || (action != "export" && action != "verify") ||
-			(key != "client" && key != "model" && (action != "export" || key != "lang")) {
+			(key != "client" && key != "model" && key != "lang") {
 			return connectionError(http.StatusBadRequest, "bad_request")
 		}
 	}
@@ -129,16 +126,7 @@ func (s *Service) handleConnection(req pluginapi.ManagementRequest, callbackID s
 		}
 		return memberResponse(http.StatusOK, map[string]any{"token": session, "expires_in": int(state.MemberSessionTTL.Seconds())})
 	}
-	var sequence uint64
-	if action == "verify" {
-		// 宿主只支持 GET 资源。显式验证头、不可重放序号与 Bearer 会话缺一不可。
-		n, err := strconv.ParseUint(req.Headers.Get("X-Quota-Hub-Verify"), 10, 53)
-		if err != nil || n == 0 || len(req.Headers.Values("X-Quota-Hub-Verify")) != 1 {
-			return connectionError(http.StatusBadRequest, "bad_request")
-		}
-		sequence = n
-	}
-	member, err := store.Session(token, time.Now(), sequence)
+	member, err := store.Session(token, time.Now())
 	if err != nil || member.Status != core.MemberActive {
 		return connectionIdentityError(member, err, false)
 	}
@@ -156,25 +144,21 @@ func (s *Service) handleConnection(req pluginapi.ManagementRequest, callbackID s
 		return connectionError(http.StatusForbidden, "model_unavailable")
 	}
 	base := req.Headers.Get("X-Quota-Hub-Base")
-	if action != "verify" && (len(req.Headers.Values("X-Quota-Hub-Base")) != 1 || !validMemberBase(base, req.Headers.Get("Origin"))) {
+	if len(req.Headers.Values("X-Quota-Hub-Base")) != 1 || !validMemberBase(base, req.Headers.Get("Origin")) {
 		return connectionError(http.StatusBadRequest, "bad_request")
 	}
 	ctx, cancel := context.WithTimeout(req.RequestContext(), 20*time.Second)
 	defer cancel()
 	ctx = hostbridge.WithCallbackID(ctx, callbackID)
-	verifyModel := ""
-	if action == "verify" {
-		verifyModel = model
-	}
-	models, verificationAuth, err := s.portalMemberModels(ctx, member, verifyModel)
+	models, err := s.portalMemberModels(ctx, member)
 	if err != nil {
 		if action == "verify" && ctx.Err() != nil {
 			return connectionError(http.StatusGatewayTimeout, "timeout")
 		}
 		return connectionError(http.StatusServiceUnavailable, "load_failed")
 	}
-	// 查询期间可能刚被撤销或换 Key。导出或执行之前再次获取身份。
-	member, err = store.Session(token, time.Now(), 0)
+	// 查询期间可能刚被撤销或换 Key。生成配置或最小调用示例前再次获取身份。
+	member, err = store.Session(token, time.Now())
 	if err != nil || member.Status != core.MemberActive {
 		return connectionIdentityError(member, err, false)
 	}
@@ -183,25 +167,12 @@ func (s *Service) handleConnection(req pluginapi.ManagementRequest, callbackID s
 			"display_name": member.DisplayName, "base_url": base, "models": models,
 		})
 	}
-	if !slices.ContainsFunc(models, func(item MemberModel) bool { return item.ID == model }) {
+	if !member.Allows(model) || !slices.ContainsFunc(models, func(item MemberModel) bool { return item.ID == model }) {
 		return connectionError(http.StatusForbidden, "model_unavailable")
 	}
 	if action == "verify" {
-		if !member.Allows(model) {
-			return connectionError(http.StatusForbidden, "model_unavailable")
-		}
-		if verificationAuth == "" {
-			return connectionError(http.StatusUnprocessableEntity, "manual_verification")
-		}
-		result := s.verifyMember(ctx, member, model, verificationAuth, func() bool {
-			latest, err := store.Session(token, time.Now(), 0)
-			return err == nil && latest.ID == member.ID && latest.Allows(model)
-		})
-		latest, err := store.Session(token, time.Now(), 0)
-		if err != nil || latest.Status != core.MemberActive {
-			return connectionIdentityError(latest, err, false)
-		}
-		return result
+		// 此资源只生成可复制的请求示例。宿主支持禁止重定向后再恢复自动验证（#25）。
+		client = "api"
 	}
 	snippet, ok := buildMemberSnippet(client, model, base, language, models)
 	if !ok {

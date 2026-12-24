@@ -3,7 +3,7 @@ import { AppShell, LanguageButton, Logo } from './AppShell.tsx'
 import type { LocaleProps, Page } from './AppShell.tsx'
 import { Connection } from './Connection.tsx'
 import { failure, signIn } from './api.ts'
-import type { Failure, Model, Profile, Selection, Session, Verification } from './api.ts'
+import type { Failure, Model, Profile, Selection, Session } from './api.ts'
 import { translate } from './i18n.ts'
 import type { Language, Translate } from './i18n.ts'
 import { clientName, contextSize, rate } from './models.ts'
@@ -92,21 +92,21 @@ function Workspace(props: LocaleProps & { session: Session; logout: () => void }
   const { t, session, logout } = props
   const [page, setPage] = useState<Page>('overview')
   const [choice, setChoice] = useState<Selection>({ client: 'opencode', model: '' })
-  const [verified, setVerified] = useState<Verification>()
+  const [confirmed, setConfirmed] = useState(false)
   const { profile, error, refresh } = useProfile(session)
   const models = profile?.models ?? []
   const selected = models.find(model => model.id === choice.model) ?? models[0]
   const selection: Selection = { client: choice.client, model: selected?.id ?? '' }
-  const verifiedNow = verified && choice.model === selection.model ? verified : undefined
+  const confirmedNow = confirmed && choice.model === selection.model
 
   useEffect(() => {
     if (error || (profile && !profile.models.some(model => model.id === choice.model))) {
-      setVerified(undefined)
+      setConfirmed(false)
     }
   }, [profile, error, choice.model])
 
   function change(next: Selection) {
-    if (next.client !== selection.client || next.model !== selection.model) setVerified(undefined)
+    if (next.client !== selection.client || next.model !== selection.model) setConfirmed(false)
     setChoice(next)
   }
 
@@ -116,7 +116,7 @@ function Workspace(props: LocaleProps & { session: Session; logout: () => void }
   }
 
   const action = page === 'overview' && selected
-    ? <button className="primary" onClick={() => openSetup(selected.id)}>{t(verifiedNow ? 'edit' : 'first')} →</button>
+    ? <button className="primary" onClick={() => openSetup(selected.id)}>{t(confirmedNow ? 'edit' : 'first')} →</button>
     : page === 'connect' || page === 'market' ? <span className="muted">{t('scoped')}</span> : null
 
   function content() {
@@ -144,12 +144,12 @@ function Workspace(props: LocaleProps & { session: Session; logout: () => void }
         <button className="primary" onClick={() => refresh()}>{t('refresh')}</button></div>
     </section>
     if (page === 'connect') return <Connection session={session} profile={profile} selection={selection}
-      language={props.language} t={t} change={change} refresh={() => refresh()} verified={verifiedNow}
-      onVerified={result => { setChoice(selection); setVerified(result) }} />
+      language={props.language} t={t} change={change} refresh={() => refresh()} confirmed={confirmedNow}
+      onConfirmed={value => { setChoice(selection); setConfirmed(value) }} />
     return <>
-      {page === 'overview' && (verifiedNow ? <section className="panel stack">
+      {page === 'overview' && (confirmedNow ? <section className="panel stack">
         <div className="row"><h2>{t('summary')}</h2>
-          <span className="success">✓ {t('connected')} · {verifiedNow.latency_ms} ms</span></div>
+          <span className="success">✓ {t('confirmed')}</span></div>
         <div className="row"><b>{clientName(choice.client, t)} · {selected.id}</b><code>{profile.base_url}</code></div>
       </section> : <h2>{t('selectFirst')}</h2>)}
       <div className="catalog" role="group" aria-label={t('available')}>

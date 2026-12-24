@@ -306,7 +306,7 @@ Doctor 检查凭证解析、缺失和权限、Token 临期与已过期、混池�
 2. 打开 `/v0/resource/plugins/freetier/connect`，使用本人 Key 登录。会话只在当前标签页内存中保留，15 分钟后失效。刷新页面、退出、重新签发或重启 CPA 后须重新登录。禁用和撤销立即阻止后续访问。
 3. 在「个人概览」点「首次接入」，或从「模型广场」选择模型。接入页展示当前部署的 `/v1` 地址与授权模型。模型需同时在 CPA 注册、有启用的 `freetier` 凭证并在当前插件目录中启用。使用可安全导出的 ID，避开空白、控制字符、逗号或花括号。若没有模型，请联系管理员分配或启用后刷新。
 4. 选择 OpenCode 2.x、Cherry Studio、cc-switch、Magpie 或直接 API。复制或下载前核对地址和模型。OpenCode 和 cc-switch 配置以及 `request.sh` 引用本机环境变量 `QUOTA_HUB_KEY`。Cherry Studio 和 Magpie 需在客户端手填 Key。导出不包含真实密钥。
-5. 点击「验证连接」。所选模型有可用的 Cline 凭证时，自动验证固定使用其中一条凭证，向上游提交一次 `max_tokens: 1` 的非流式请求。成员验证和目录查询共用 20 秒截止时间。其他渠道使用「直接 API」的 `request.sh` 手动验证。在本机设置 `QUOTA_HUB_KEY` 后运行一次。普通调用受渠道和 CPA 的输出上限及重试配置影响，可能消耗额度。自动验证结果只保留在本次会话。
+5. 在「验证调用」中复制最小调用示例。在本机终端设置 `QUOTA_HUB_KEY`，核对接入地址与当前所选模型，执行示例后看到 HTTP 200 即可点击「我已验证成功」。工作台提供预期返回及 401、404、429 和连接失败的排查指引。当前版本只提供手动示例。自动验证待 CPA 宿主支持禁止重定向后恢复。 [Issue #25](https://github.com/WhyByDefault/quota-hub/issues/25)
 
 成员凭证访问 `GET /v1/models` 和模型详情时只能看到自己的可用模型。代理调用仅开放经过模型拦截的 Chat Completions、Completions、Messages、Responses、Codex Responses 和 Gemini 生成及计数入口，其他入口（含 WebSocket 和其他模型目录）拒绝成员凭证。原生代理 Key 继续使用 CPA 的原有行为。成员会话仅供工作台使用。个人用量和调用记录尚未开放。
 

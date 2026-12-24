@@ -37,7 +37,7 @@ func TestCallRequiresConfiguredCaller(t *testing.T) {
 	}
 }
 
-func TestExpiredModelCallbackNeverDispatches(t *testing.T) {
+func TestExpiredCatalogCallbackNeverDispatches(t *testing.T) {
 	var active sync.WaitGroup
 	active.Add(maxConcurrentCalls)
 	held := make(chan struct{})
@@ -45,8 +45,8 @@ func TestExpiredModelCallbackNeverDispatches(t *testing.T) {
 	var once sync.Once
 	defer once.Do(func() { close(release) })
 	Configure(func(_ string, method string, _ any) (json.RawMessage, error) {
-		if method == pluginabi.MethodHostModelExecute {
-			t.Error("等待槽位时已到期的验证被派发")
+		if method == pluginabi.MethodHostAuthModels {
+			t.Error("等待槽位时已到期的目录查询被派发")
 			return nil, nil
 		}
 		held <- struct{}{}
@@ -69,7 +69,7 @@ func TestExpiredModelCallbackNeverDispatches(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := CallCtx(ctx, pluginabi.MethodHostModelExecute, nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := CallCtx(ctx, pluginabi.MethodHostAuthModels, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("等待槽位应遵循调用截止时间，收到 %v", err)
 	}
 	once.Do(func() { close(release) })
