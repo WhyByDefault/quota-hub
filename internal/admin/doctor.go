@@ -112,7 +112,7 @@ func (s *Service) diagnosticPools(active map[string]bool, report *doctorReport) 
 			}
 			continue
 		}
-		if !clientAliasSafe(alias) && report != nil {
+		if !core.ClientAliasSafe(alias) && report != nil {
 			report.add("config", "alias_not_exportable", "warning", "model_aliases."+key, "客户端导出不支持包含空白、控制字符、逗号或花括号的别名，请改用短别名。")
 		}
 		if !strings.EqualFold(alias, model.ID) && present[aliasScopedKey(model.VendorID, strings.ToLower(alias))] {

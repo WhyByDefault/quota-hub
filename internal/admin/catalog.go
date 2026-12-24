@@ -818,6 +818,10 @@ func (c *Catalog) AliasFor(vendorID, modelID string) string {
 func (c *Catalog) ApplyAliases(vendorID string, models []pluginapi.ModelInfo) []pluginapi.ModelInfo {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return c.applyAliasesLocked(vendorID, models)
+}
+
+func (c *Catalog) applyAliasesLocked(vendorID string, models []pluginapi.ModelInfo) []pluginapi.ModelInfo {
 	if len(models) == 0 {
 		return models
 	}

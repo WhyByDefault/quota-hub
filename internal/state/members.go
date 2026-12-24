@@ -40,6 +40,13 @@ type memberRecord struct {
 	KeyDigest string `json:"key_digest"`
 }
 
+func (r *memberRecord) UnmarshalJSON(raw []byte) error {
+	return core.DecodeMemberFields(raw, map[string]any{
+		"id": &r.ID, "display_name": &r.DisplayName, "status": &r.Status,
+		"allowed_models": &r.AllowedModels, "key_digest": &r.KeyDigest,
+	})
+}
+
 type memberSnapshot struct {
 	records []memberRecord
 	byID    map[string]int
@@ -57,6 +64,7 @@ type MemberStore struct {
 	mu       sync.RWMutex
 	path     string
 	snapshot *memberSnapshot
+	sessions map[string]memberSession
 }
 
 func (s *MemberStore) Configure(dir string) error {
@@ -68,6 +76,7 @@ func (s *MemberStore) Configure(dir string) error {
 	}
 	s.path = path
 	s.snapshot = nil
+	s.sessions = nil
 	records := []memberRecord{}
 	raw, err := os.ReadFile(path)
 	switch {
@@ -76,7 +85,8 @@ func (s *MemberStore) Configure(dir string) error {
 		return ErrMemberStoreUnavailable
 	default:
 		var data memberFileData
-		if json.Unmarshal(raw, &data) != nil || data.Version != memberFileVersion || data.Members == nil {
+		if core.DecodeMemberFields(raw, map[string]any{"version": &data.Version, "members": &data.Members}) != nil ||
+			data.Version != memberFileVersion || data.Members == nil {
 			return ErrMemberStoreUnavailable
 		}
 		records = data.Members
@@ -97,7 +107,7 @@ func (s *MemberStore) List() ([]core.Member, error) {
 	}
 	members := make([]core.Member, 0, len(s.snapshot.records))
 	for _, record := range s.snapshot.records {
-		members = append(members, record.Member)
+		members = append(members, record.Member.Clone())
 	}
 	return members, nil
 }
@@ -110,7 +120,7 @@ func (s *MemberStore) Authenticate(key string) (core.Member, bool, error) {
 		return core.Member{}, false, ErrMemberStoreUnavailable
 	}
 	member, found := s.snapshot.byKey[memberKeyDigest(key)]
-	return member, found, nil
+	return member.Clone(), found, nil
 }
 
 // ResolveCallerScope 查询 CPA 鉴权后提供的 scope，包含已禁用或撤销的成员。
@@ -121,10 +131,13 @@ func (s *MemberStore) ResolveCallerScope(scope string) (core.Member, bool) {
 		return core.Member{}, false
 	}
 	member, found := s.snapshot.byScope[scope]
-	return member, found
+	return member.Clone(), found
 }
 
-func (s *MemberStore) Invite(name string) (core.Member, string, error) {
+func (s *MemberStore) Invite(name string, models core.MemberModels) (core.Member, string, error) {
+	if !models.Valid() {
+		return core.Member{}, "", core.ErrMemberModels
+	}
 	name = strings.TrimSpace(name)
 	if !validMemberName(name) {
 		return core.Member{}, "", ErrMemberName
@@ -144,12 +157,12 @@ func (s *MemberStore) Invite(name string) (core.Member, string, error) {
 	}
 	id := memberIDPrefix + hex.EncodeToString(randomMemberBytes(16))
 	key := newMemberKey()
-	member := core.Member{ID: id, DisplayName: name, Status: core.MemberActive}
+	member := core.Member{ID: id, DisplayName: name, Status: core.MemberActive, AllowedModels: slices.Clone(models)}
 	records := append(slices.Clone(s.snapshot.records), memberRecord{Member: member, KeyDigest: memberKeyDigest(key)})
 	if err := s.commitLocked(records); err != nil {
 		return core.Member{}, "", err
 	}
-	return member, key, nil
+	return member.Clone(), key, nil
 }
 
 func (s *MemberStore) SetStatus(id string, status core.MemberStatus) (core.Member, error) {
@@ -163,16 +176,23 @@ func (s *MemberStore) SetStatus(id string, status core.MemberStatus) (core.Membe
 		return core.Member{}, err
 	}
 	if record.Status == status {
-		return record.Member, nil
+		return record.Member.Clone(), nil
 	}
 	record.Status = status
 	if err := s.replaceLocked(record); err != nil {
 		return core.Member{}, err
 	}
-	return record.Member, nil
+	if status == core.MemberActive {
+		// 恢复成员访问时，禁用前取得的登录会话不得复活。
+		s.expireSessionsLocked(record.KeyDigest)
+	}
+	return record.Member.Clone(), nil
 }
 
-func (s *MemberStore) RotateKey(id string) (core.Member, string, error) {
+func (s *MemberStore) RotateKey(id string, models core.MemberModels) (core.Member, string, error) {
+	if !models.Valid() {
+		return core.Member{}, "", core.ErrMemberModels
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, err := s.mutableMemberLocked(id)
@@ -180,11 +200,14 @@ func (s *MemberStore) RotateKey(id string) (core.Member, string, error) {
 		return core.Member{}, "", err
 	}
 	key := newMemberKey()
+	previous := record.KeyDigest
 	record.KeyDigest = memberKeyDigest(key)
+	record.AllowedModels = slices.Clone(models)
 	if err := s.replaceLocked(record); err != nil {
 		return core.Member{}, "", err
 	}
-	return record.Member, key, nil
+	s.expireSessionsLocked(previous)
+	return record.Member.Clone(), key, nil
 }
 
 func (s *MemberStore) mutableMemberLocked(id string) (memberRecord, error) {
@@ -232,7 +255,7 @@ func indexMembers(records []memberRecord) (*memberSnapshot, error) {
 	for index, record := range records {
 		id, ok := strings.CutPrefix(record.ID, memberIDPrefix)
 		if !ok || !validMemberHex(id, 16) || !validMemberHex(record.KeyDigest, sha256.Size) ||
-			!validMemberStatus(record.Status) || !validMemberName(record.DisplayName) ||
+			!validMemberStatus(record.Status) || !validMemberName(record.DisplayName) || !record.AllowedModels.Valid() ||
 			strings.TrimSpace(record.DisplayName) != record.DisplayName {
 			return nil, ErrMemberStoreUnavailable
 		}

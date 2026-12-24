@@ -125,9 +125,11 @@
     <div class="card">
       <details id="memberPanel">
         <summary>成员管理</summary>
+        <p class="muted" id="memberGuide" hidden><a href="./connect" target="_blank" rel="noopener noreferrer">打开成员工作台</a> · <span>请将入口和凭证分别交付。列表中的模型授权在重新签发时生效。</span></p>
         <form id="memberInvite" class="row">
           <label for="memberName">成员显示名</label>
           <input id="memberName" class="grow" type="text" placeholder="例如：研发值班" autocomplete="off" maxlength="160" required disabled>
+          <div id="memberGrant" class="member-grant"></div>
           <button type="submit" class="act primary" id="memberInviteButton" disabled>邀请成员</button>
           <button type="button" class="act" id="memberRefresh">刷新成员</button>
         </form>

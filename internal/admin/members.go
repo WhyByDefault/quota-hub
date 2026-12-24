@@ -31,32 +31,26 @@ func (s *Service) handleMembers(req pluginapi.ManagementRequest, action string) 
 	if len(req.Body) > 4096 {
 		return memberError(http.StatusRequestEntityTooLarge, "成员请求体过长")
 	}
+	body, err := decodeMemberWrite(req.Body, action)
+	if errors.Is(err, core.ErrMemberModels) {
+		return memberStoreError(err)
+	}
+	if err != nil {
+		return memberError(http.StatusBadRequest, "请求体解析失败，请检查 JSON 格式")
+	}
 	switch action {
 	case "invite":
-		body, err := decodeRequest[struct {
-			DisplayName string `json:"display_name"`
-		}](req.Body)
-		if err != nil {
-			return memberError(http.StatusBadRequest, "请求体解析失败，请检查 JSON 格式")
-		}
-		member, key, err := store.Invite(body.DisplayName)
+		member, key, err := store.Invite(body.DisplayName, body.AllowedModels)
 		if err != nil {
 			return memberStoreError(err)
 		}
 		return memberResponse(http.StatusCreated, map[string]any{"member": member, "api_key": key})
 	case "status", "rotate":
-		body, err := decodeRequest[struct {
-			ID     string            `json:"id"`
-			Status core.MemberStatus `json:"status"`
-		}](req.Body)
-		if err != nil {
-			return memberError(http.StatusBadRequest, "请求体解析失败，请检查 JSON 格式")
-		}
 		if strings.TrimSpace(body.ID) == "" {
 			return memberError(http.StatusBadRequest, "请提供成员 ID")
 		}
 		if action == "rotate" {
-			member, key, err := store.RotateKey(body.ID)
+			member, key, err := store.RotateKey(body.ID, body.AllowedModels)
 			if err != nil {
 				return memberStoreError(err)
 			}
@@ -72,9 +66,32 @@ func (s *Service) handleMembers(req pluginapi.ManagementRequest, action string) 
 	}
 }
 
+type memberWrite struct {
+	DisplayName   string
+	ID            string
+	Status        core.MemberStatus
+	AllowedModels core.MemberModels
+}
+
+// 拼错、重复或误放 allowed_models 都不能按“省略即不限”签发。
+func decodeMemberWrite(raw []byte, action string) (memberWrite, error) {
+	var body memberWrite
+	fields := map[string]any{}
+	switch action {
+	case "invite":
+		fields["display_name"], fields["allowed_models"] = &body.DisplayName, &body.AllowedModels
+	case "rotate":
+		fields["id"], fields["allowed_models"] = &body.ID, &body.AllowedModels
+	case "status":
+		fields["id"], fields["status"] = &body.ID, &body.Status
+	}
+	err := core.DecodeMemberFields(raw, fields)
+	return body, err
+}
+
 func memberStoreError(err error) pluginapi.ManagementResponse {
 	switch {
-	case errors.Is(err, state.ErrMemberName), errors.Is(err, state.ErrMemberStatus):
+	case errors.Is(err, state.ErrMemberName), errors.Is(err, state.ErrMemberStatus), errors.Is(err, core.ErrMemberModels):
 		return memberError(http.StatusBadRequest, err.Error())
 	case errors.Is(err, state.ErrMemberNotFound):
 		return memberError(http.StatusNotFound, err.Error())

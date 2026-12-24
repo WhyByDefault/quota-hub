@@ -43,6 +43,7 @@ import (
 	"sync"
 	"time"
 
+	"freetier2api-plugin/cpasdk/pluginabi"
 	"freetier2api-plugin/internal/logger"
 )
 
@@ -218,19 +219,16 @@ func MarshalPayload(callbackID string, payload any) ([]byte, error) {
 // DecodeEnvelope 解开宿主回调返回的信封，取出 result 部分。
 func DecodeEnvelope(raw []byte) (json.RawMessage, error) {
 	var env struct {
-		OK     bool            `json:"ok"`
-		Result json.RawMessage `json:"result,omitempty"`
-		Error  *struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error,omitempty"`
+		OK     bool             `json:"ok"`
+		Result json.RawMessage  `json:"result,omitempty"`
+		Error  *pluginabi.Error `json:"error,omitempty"`
 	}
 	if errUnmarshal := json.Unmarshal(raw, &env); errUnmarshal != nil {
 		return nil, fmt.Errorf("decode envelope: %w", errUnmarshal)
 	}
 	if !env.OK {
 		if env.Error != nil {
-			return nil, fmt.Errorf("%s: %s", env.Error.Code, env.Error.Message)
+			return nil, fmt.Errorf("%s: %w", env.Error.Code, env.Error)
 		}
 		return nil, fmt.Errorf("host callback failed")
 	}

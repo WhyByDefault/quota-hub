@@ -23,7 +23,7 @@
 - 支持每日自动签到、每日自动任务与 Token 自动续期保活（签到历史仅保留当天记录，在服务启动时与同账号写入新记录时裁剪跨天条目；常驻进程跨天且无新签到期间，管理接口读取时仍可能显示旧记录）
 - 一键任务遇上游 429 立即收尾：剩余任务记成「已跳过」而不是逐条失败，并给该账号记 10 分钟冷却，冷却期内重跑直接跳过
 - 不在宿主面板注册 OAuth 登录项：插件不出现在 CLIProxyAPI「OAuth 登录」列表里，加账号与登录一律走插件控制台
-- 纯 Go 标准库实现，零第三方运行时依赖
+- 插件仅用 Go 标准库，成员工作台静态资源随插件嵌入，部署无需 Node.js。前端开发和重建见 [web/](web/README.md)
 
 ## 支持的供应商
 
@@ -285,20 +285,32 @@ Doctor 检查凭证解析、缺失和权限、Token 临期与已过期、混池�
 - 邀请时填写唯一显示名，首尾空白与大小写差异视为同一成员。每个实例最多保留 200 条成员记录，包含已撤销成员。
 - 新密钥仅在邀请或重新签发成功时显示一次。通过安全渠道交付，客户端可用 `Authorization: Bearer <成员凭证>`、`X-Api-Key` 或 `X-Goog-Api-Key` 调用 CPA 鉴权保护的模型接口。成员凭证由插件管理，请勿写入 `access.api-keys` 或 URL。
 - 禁用会拒绝后续请求，可恢复访问。撤销为终态。重新签发立即作废旧凭证，成员 ID 与 CPA `CallerScope` 保持一致。CPA 在代理鉴权阶段拒绝失效凭证，插件在支持拦截的入口还会复查已鉴权请求的成员状态。通过适用检查的在途请求可继续完成。
-- 成员身份、状态及凭证摘要保存在 `<state_dir>/members.json`。请保留当前状态目录。恢复旧快照可能恢复当时有效的访问状态。
+- 成员身份、状态、模型授权及凭证摘要保存在 `<state_dir>/members.json`。请保留当前状态目录。恢复旧快照可能恢复当时有效的访问状态。
 
 以下端点使用 CPA 管理鉴权，均返回 JSON 和 `Cache-Control: no-store`。路径前缀为 `/v0/management/plugins/freetier`。
 
 | 方法和路径 | 请求与返回 |
 | --- | --- |
-| `GET /members` | 返回 `members` 数组，包含 `id`、`display_name`、`status` |
-| `POST /members` | 发送 `{"display_name":"研发值班"}`，返回 201、`member` 和一次性的 `api_key` |
+| `GET /members` | 返回 `members` 数组，包含 `id`、`display_name`、`status` 和可选的 `allowed_models` |
+| `POST /members` | 发送 `{"display_name":"研发值班","allowed_models":["ds-v4.1-flash"]}`，返回 201、`member` 和一次性的 `api_key` |
 | `POST /members/status` | 发送 `id` 和 `status`（`active`、`disabled` 或 `revoked`），返回更新后的 `member` |
-| `POST /members/rotate` | 发送 `id`，返回 `member` 和一次性的 `api_key` |
+| `POST /members/rotate` | 发送 `id` 和可选的 `allowed_models`，返回 `member` 和一次性的 `api_key` |
 
-无成员时返回 `{"members":[]}`。重复邀请或操作已撤销成员返回 409，找不到成员返回 404。状态文件不可用时，成员管理和成员鉴权拒绝继续。
+邀请和重新签发都接受可选的 `allowed_models`。填入对外模型 ID（含别名），最多 128 个不重复 ID，每项最多 256 字节，请求体上限为 4096 字节。省略字段和旧记录均允许使用全部已启用的本插件模型，`[]` 表示不分配模型，非空数组表示白名单。`null`、拼错或重复字段会被拒绝。**通过 API 重新签发时，省略字段会恢复全部启用模型**。要保留白名单，请随请求提交。管理台默认带回原有选择，编辑列表后点「重新签发」才会生效。
 
-本地 Docker 已缓存 `eceasy/cli-proxy-api:v8.1.27` 与 `golang:1.26.10` 后，可运行 `./tests/e2e/members_http.sh` 验证管理鉴权、轮换、撤销及重启。CI 在隔离测试前准备镜像。测试不映射端口，上游为容器内的回环服务。
+无成员时返回 `{"members":[]}`。重复邀请或操作已撤销成员返回 409，找不到成员返回 404。状态文件不可用时，成员管理和成员鉴权拒绝继续。若需回退到不识别模型授权的旧版插件，先关闭成员功能，避免旧版忽略白名单。
+
+### 8. 成员首次接入
+
+1. 管理员开启成员功能后，从「成员管理」取得「打开成员工作台」链接。将链接和一次性显示的成员 Key 分开交付。使用受信的 HTTPS 地址，本地调试可使用回环地址。不要将 Key 拼入链接。
+2. 打开 `/v0/resource/plugins/freetier/connect`，使用本人 Key 登录。会话只在当前标签页内存中保留，15 分钟后失效。刷新页面、退出、重新签发或重启 CPA 后须重新登录。禁用和撤销立即阻止后续访问。
+3. 在「个人概览」点「首次接入」，或从「模型广场」选择模型。接入页展示当前部署的 `/v1` 地址与授权模型。模型需同时在 CPA 注册、有启用的 `freetier` 凭证并在当前插件目录中启用。使用可安全导出的 ID，避开空白、控制字符、逗号或花括号。若没有模型，请联系管理员分配或启用后刷新。
+4. 选择 OpenCode 2.x、Cherry Studio、cc-switch、Magpie 或直接 API。复制或下载前核对地址和模型。OpenCode 和 cc-switch 配置以及 `request.sh` 引用本机环境变量 `QUOTA_HUB_KEY`。Cherry Studio 和 Magpie 需在客户端手填 Key。导出不包含真实密钥。
+5. 点击「验证连接」让同一个 CPA 以成员身份向所选模型发起一次简短调用，可能消耗额度。插件提交 `max_tokens: 1`，上游适配可能调整该值。验证只检查服务端调用，请另在本机客户端确认实际配置。当前验证结果仅保留在本次会话。
+
+成员凭证访问 `GET /v1/models` 和模型详情时只能看到自己的可用模型。代理调用仅开放经过模型拦截的 Chat Completions、Completions、Messages、Responses、Codex Responses 和 Gemini 生成及计数入口，其他入口（含 WebSocket 和其他模型目录）拒绝成员凭证。原生代理 Key 继续使用 CPA 的原有行为。成员会话仅供工作台使用。个人用量和调用记录尚未开放。
+
+本地 Docker 已缓存 `eceasy/cli-proxy-api:v8.1.27` 与 `golang:1.26.10` 后，可运行 `./tests/e2e/members_http.sh` 验证管理鉴权、授权交集、首次接入、越权零上游、轮换、撤销及重启。CI 在隔离测试前准备镜像。测试不映射端口，上游为容器内的回环服务。
 
 ## 配置说明
 
@@ -315,7 +327,7 @@ Doctor 检查凭证解析、缺失和权限、Token 临期与已过期、混池�
 | `disabled_models` | string / list | 空 | 禁用模型列表（支持 `vendor:model` 或裸名，与控制台勾选合并） |
 | `cost_priority_routing` | bool | `true` | 同名池优先使用免费及低倍率渠道 |
 | `image_aware_routing` | bool | `true` | 图片请求仅使用明确支持图片的渠道 |
-| `members_enabled` | bool | `false` | 注册成员认证提供者并启用成员管理（CPA v8.1.27 或兼容版本） |
+| `members_enabled` | bool | `false` | 启用成员认证、成员管理与成员工作台（CPA v8.1.27 或兼容版本） |
 | `extra_models` | string | 空 | 额外补充注册的模型名（逗号分隔） |
 | `state_dir` | string | `~/.freetier-plugin` | 状态与缓存目录（显式配置优先；未配置时依次回退至环境变量 `FREETIER2API_PLUGIN_HOME`、`~/.cli-proxy-api/freetier`（若存在 `~/.cli-proxy-api`）、`~/.freetier-plugin`，用户主目录不可用时回退至系统临时目录下的 `.freetier-plugin`） |
 | `log_level` | string | `info` | 日志级别：`debug` / `info` / `error` |
@@ -342,6 +354,7 @@ Doctor 检查凭证解析、缺失和权限、Token 临期与已过期、混池�
 ## 项目架构
 
 ```text
+web/                      React + TypeScript 成员工作台，由 Vite 构建至 internal/admin/memberweb/
 package main / cgo        C ABI 入口（main.go / cgo.go）
   └─ internal/app         组合根与 ABI 适配（生命周期、RPC 分发、五类能力）
        ├─ internal/admin    管理接口：HTTP 路由/响应 + 全局配置 + 模型目录 + 控制台页

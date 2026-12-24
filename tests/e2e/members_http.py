@@ -18,13 +18,18 @@ MEMBERS_PATH = "/v0/management/plugins/freetier/members"
 CHAT_PATH = "/v1/chat/completions"
 UPSTREAM_PREFIX = "/autoclaw-proxy/proxy/"
 MODEL = "autoclawcn-fixture-model"
+OTHER = "autoclawcn-other-model"
 HOST_PORT = 18317
+CONNECT = "/v0/resource/plugins/freetier/connect"
+BASE = f"http://127.0.0.1:{HOST_PORT}/v1"
 
 
 class Upstream(ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), UpstreamHandler)
         self.calls = 0
+        self.last_request = None
+        self.failure = None
         self.lock = threading.Lock()
         self.stream_started = threading.Event()
         self.release_stream = threading.Event()
@@ -38,9 +43,9 @@ class UpstreamHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send_json(self, payload):
+    def send_json(self, payload, status=200):
         raw = json.dumps(payload).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
@@ -51,9 +56,9 @@ class UpstreamHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         self.send_json({"models": [{
-            "id": "fixture-model", "name": "Fixture", "contextWindow": 8192,
+            "id": model, "name": "Fixture", "contextWindow": 8192,
             "maxTokens": 1024, "input": ["text"],
-        }]})
+        } for model in ("fixture-model", "other-model")]})
 
     def do_POST(self):
         # 每次 POST 都计数，即使负向场景意外打到错误的上游路径。
@@ -63,6 +68,11 @@ class UpstreamHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.last_request = request
+        if self.server.failure:
+            status, reason = self.server.failure
+            self.send_json({"error": {"message": reason + " internal-private", "type": reason}}, status)
+            return
         reply = {"id": "chatcmpl-fixture", "created": 1, "model": "fixture-model"}
         if not request.get("stream"):
             self.send_json({
@@ -166,8 +176,8 @@ def running_host():
             host.wait()
 
 
-def http_request(method, path, key=None, body=None, timeout=10):
-    headers = {}
+def http_request(method, path, key=None, body=None, timeout=10, extra_headers=None):
+    headers = dict(extra_headers or {})
     if body is not None:
         headers["Content-Type"] = "application/json"
         body = json.dumps(body)
@@ -190,9 +200,9 @@ def management(label, method, expected, suffix="", body=None, key=ADMIN_KEY):
     return json.loads(raw)
 
 
-def chat(key, stream=False):
+def chat(key, stream=False, model=MODEL):
     return http_request("POST", CHAT_PATH, key, {
-        "model": MODEL,
+        "model": model,
         "messages": [{"role": "user", "content": "fixture"}],
         "stream": stream,
     }, timeout=30 if stream else 10)
@@ -286,6 +296,133 @@ def verify_members(upstream):
     assert all(key.encode() not in host_log for key in (first_key, next_key)), "宿主日志含明文成员凭证"
 
 
+def portal(action, key, expected=200, sequence=None):
+    headers = {"X-Quota-Hub-Base": BASE}
+    if sequence is not None:
+        headers["X-Quota-Hub-Verify"] = str(sequence)
+    status, cache, raw = http_request("GET", CONNECT + "/" + action, key, extra_headers=headers, timeout=30)
+    label = action.split("?")[0]
+    assert status == expected, f"接入 {label} HTTP {status}，预期 {expected}"
+    assert cache == "no-store", f"接入 {label} 缺少 no-store"
+    assert not key or key.encode() not in raw, f"接入 {label} 回显了凭证"
+    return json.loads(raw)
+
+
+def member_models(key):
+    status, cache, raw = http_request("GET", "/v1/models", key)
+    assert status == 200 and cache == "no-store", f"成员模型列表 HTTP {status} 或缓存控制错误"
+    return [m["id"] for m in json.loads(raw)["data"]]
+
+
+def verify_connect(upstream):
+    with running_host():
+        for suffix, marker in (("", b"./connect.js"), (".js", b"Quota Hub"), (".css", b".connection"),
+                             (".license.txt", b"MIT License")):
+            status, cache, data = http_request("GET", CONNECT + suffix)
+            assert status == 200 and cache == "no-store" and marker in data, "工作台嵌入资源不可用"
+        a = management("限定邀请", "POST", 201, body={"display_name": "Casey", "allowed_models": [MODEL]})
+        b = management("其他成员", "POST", 201, body={"display_name": "Lee", "allowed_models": [OTHER]})
+        key = a["api_key"]
+        other_key = b["api_key"]
+        token = portal("login", key)["token"]
+        portal("login", NATIVE_KEY, 401)
+        portal("login", ADMIN_KEY, 401)
+        portal("me", key, 401)
+        portal("me?id=" + b["member"]["id"], token, 400)
+        me = portal("me", token)
+        assert me["display_name"] == "Casey" and me["base_url"] == BASE
+        assert [m["id"] for m in me["models"]] == [MODEL], "成员目录未取交集"
+        assert not any(s in json.dumps(me) for s in ("Lee", OTHER, b["member"]["id"], other_key, key))
+        assert member_models(key) == [MODEL] and member_models(other_key) == [OTHER]
+        for name in ("X-Api-Key", "X-Goog-Api-Key"):
+            status, cache, data = http_request("GET", "/v1/models", extra_headers={name: key})
+            assert status == 200 and cache == "no-store" and [x["id"] for x in json.loads(data)["data"]] == [MODEL]
+        status, _, raw = http_request("GET", "/v1/models", NATIVE_KEY)
+        assert status == 200 and {MODEL, OTHER}.issubset(m["id"] for m in json.loads(raw)["data"])
+        assert http_request("GET", "/v1/models/" + OTHER, key)[0] == 404
+        assert http_request("GET", "/v1/models/" + MODEL, key)[0] == 200
+        assert http_request("GET", "/v1/models", token)[0] == 401
+        assert http_request("GET", "/v1beta/models", key)[0] == 403
+        for credential in (key, token):
+            status, cache, content = http_request("GET", CONNECT.removesuffix("connect") + "console", credential)
+            assert status == 403 and cache == "no-store" and b"memberPanel" not in content
+            for endpoint in ("members", "clients/export", "models", "doctor"):
+                status, _, _ = http_request("GET", "/v0/management/plugins/freetier/" + endpoint, credential)
+                assert status == 401, f"管理接口 {endpoint} 应拒绝成员身份，HTTP {status}"
+            # 交替验证管理身份仍可访问，防止把 CPA 连续失败封锁误判为权限隔离。
+            management("管理员回读", "GET", 200)
+        for client in ("opencode", "cherry-studio", "cc-switch", "magpie", "api"):
+            export = portal(f"export?model={MODEL}&client={client}", token)
+            assert MODEL in export["content"] and OTHER not in json.dumps(export)
+            assert key not in export["content"] and other_key not in export["content"]
+        before = upstream.chat_count()
+        portal("export?client=api&model=" + OTHER, token, 403)
+        portal("verify?client=api&model=" + OTHER, token, 403, 1)
+        portal("verify?client=api&model=" + MODEL, token, 400)
+        assert chat(key, model=OTHER)[0] == 403
+        assert chat(other_key, model=MODEL)[0] == 403
+        for route, body in (
+            ("/v1/completions", {"model": OTHER, "prompt": "fixture"}),
+            ("/v1/responses", {"model": OTHER, "input": "fixture"}),
+            ("/v1/messages", {"model": OTHER, "messages": [{"role": "user", "content": "fixture"}], "max_tokens": 1}),
+            ("/v1/messages/count_tokens", {"model": OTHER, "messages": [{"role": "user", "content": "fixture"}]}),
+            (f"/v1beta/models/{OTHER}:generateContent", {"contents": [{"parts": [{"text": "fixture"}]}]}),
+            (f"/v1beta/models/{OTHER}:countTokens", {"contents": [{"parts": [{"text": "fixture"}]}]}),
+        ):
+            status, _, _ = http_request("POST", route, key, body)
+            assert status == 403, f"未授权模型在 {route} 收到 HTTP {status}"
+        assert chat(token)[0] == 401
+        assert upstream.chat_count() == before, "拒绝请求触达了上游"
+        verified = portal("verify?client=api&model=" + MODEL, token, 200, 2)
+        assert verified["ok"] and verified["latency_ms"] >= 0
+        # AutoClaw 的既有出站适配会把小的 max_tokens 提到 10000，入口 1 token 由 Go 测试核对。
+        assert upstream.last_request["model"] == "fixture-model" and upstream.last_request["max_tokens"] == 10000
+        assert upstream.last_request["messages"][-1] == {"role": "user","content": "Reply only OK."}
+        portal("verify?client=api&model=" + MODEL, token, 429, 2)
+        assert upstream.chat_count() == before + 1, "验证调用重复执行"
+        change_status(a["member"], "disabled")
+        assert portal("me", token, 403)["code"] == "disabled"
+        assert portal("login", key, 403)["code"] == "disabled"
+        portal("verify?client=api&model=" + MODEL, token, 403, 3)
+        change_status(a["member"], "active")
+        portal("me", token, 401)
+        restored = portal("login", key)["token"]
+        rotated = management("轮换为无权限", "POST", 200, "/rotate",
+                             {"id": a["member"]["id"],"allowed_models": []})
+        empty_key = rotated["api_key"]
+        portal("me", restored, 401)
+        empty_token = portal("login", empty_key)["token"]
+        assert portal("me", empty_token)["models"] == [] and member_models(empty_key) == []
+        portal("export?client=api&model=" + MODEL, empty_token, 403)
+        portal("verify?client=api&model=" + MODEL, empty_token, 403, 1)
+        assert chat(empty_key)[0] == 403
+        assert upstream.chat_count() == before + 1
+    with running_host():
+        portal("me", empty_token, 401)
+        assert member_models(empty_key) == [] and member_models(other_key) == [OTHER]
+        session = portal("login", other_key)["token"]
+        change_status(b["member"], "revoked")
+        assert portal("export?client=api&model=" + OTHER, session, 403)["code"] == "revoked"
+        assert portal("login", other_key, 403)["code"] == "revoked"
+        assert upstream.chat_count() == before + 1
+    for file in (Path("host.log"), Path("state/members.json"), *Path("logs").glob("*.log")):
+        data = file.read_bytes()
+        assert all(k.encode() not in data for k in (key, other_key, token, restored, empty_key, empty_token, session)), "日志或成员文件含凭证"
+
+
+def verify_errors(upstream):
+    for code, reason, expected in ((429, "rate_limit", "rate_limited"), (402, "insufficient_quota", "quota_exhausted")):
+        with running_host():
+            upstream.failure = (code, reason)
+            invited = management("失败映射", "POST", 201, body={"display_name": f"error-{code}"})
+            token = portal("login", invited["api_key"])["token"]
+            before = upstream.chat_count()
+            response = portal("verify?client=opencode&model=" + MODEL, token, code, 1)
+            assert response == {"ok": False, "code": expected}, "验证失败应仅返回受控分类"
+            assert upstream.chat_count() == before + 1, "一次失败验证不应重复消费"
+            upstream.failure = None
+
+
 if __name__ == "__main__":
     with Upstream() as upstream:
         prepare_fixture(upstream.server_port)
@@ -293,7 +430,10 @@ if __name__ == "__main__":
         thread.start()
         try:
             verify_members(upstream)
+            verify_connect(upstream)
+            verify_errors(upstream)
         finally:
             upstream.shutdown()
             thread.join()
     print("PASS CPA 成员宿主回归：管理鉴权、签发与轮换、禁用与撤销、在途 SSE、重启与存储脱敏")
+    print("PASS CPA 首次接入：登录、模型交集、越权零上游、五类配置、验证去重、错误映射、会话失效")

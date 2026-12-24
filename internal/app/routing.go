@@ -1,15 +1,20 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
+	"freetier2api-plugin/cpasdk/pluginabi"
 	"freetier2api-plugin/cpasdk/pluginapi"
+	"freetier2api-plugin/internal/admin"
 	"freetier2api-plugin/internal/core"
+	"freetier2api-plugin/internal/hostbridge"
 )
 
 const (
@@ -140,22 +145,34 @@ func routingCost(credits string) float64 {
 // 先清除同名来路头，避免客户端注入标记。选中凭证后由后置拦截器移除。
 func (a *App) handleRoutingBeforeAuth(request []byte) ([]byte, error) {
 	var rpc struct {
-		Body        []byte
-		Headers     http.Header
-		CallerScope string
+		Body           []byte
+		Headers        http.Header
+		CallerScope    string
+		Model          string
+		RequestedModel string
+		HostCallbackID string `json:"host_callback_id"`
 	}
 	if errDecode := decodeRequest(request, &rpc); errDecode != nil {
 		return nil, core.NewPluginError("invalid_request", "invalid routing request", http.StatusBadRequest)
 	}
 	var response pluginapi.RequestInterceptResponse
 	// 客户端鉴权结束到选择上游之间如发生撤销，仍可终止尚未进入执行阶段的请求。
-	if rpc.CallerScope != "" && a.Config().MembersEnabled {
-		if member, found := a.members.ResolveCallerScope(rpc.CallerScope); found && member.Status != core.MemberActive {
-			response.Terminate = true
-			response.StatusCode = http.StatusForbidden
-			response.ResponseHeaders = http.Header{"Content-Type": {jsonContentType}}
-			response.ResponseBody = []byte(`{"error":{"type":"permission_error","message":"Member access is disabled or revoked"}}`)
-			return core.OKEnvelope(response)
+	if member, handled := a.memberForRequest(rpc.CallerScope, rpc.Headers); handled {
+		if member.Status != core.MemberActive {
+			return rejectMemberRequest(http.StatusForbidden, "Member access is disabled or revoked")
+		}
+		requested := core.FirstNonEmpty(rpc.RequestedModel, rpc.Model)
+		if !member.Allows(requested) || (rpc.Model != "" && rpc.Model != requested) {
+			return rejectMemberRequest(http.StatusForbidden, "Model is not enabled or assigned to this member")
+		}
+		models, err := a.admin.MemberModels(hostbridge.WithCallbackID(context.Background(), rpc.HostCallbackID), member)
+		if err != nil {
+			return rejectMemberRequest(http.StatusServiceUnavailable, "Member model catalog unavailable")
+		}
+		allowed := slices.ContainsFunc(models, func(model admin.MemberModel) bool { return model.ID == requested })
+		current, _ := a.memberForRequest(rpc.CallerScope, rpc.Headers)
+		if !allowed || !current.Allows(requested) {
+			return rejectMemberRequest(http.StatusForbidden, "Model is not enabled or assigned to this member")
 		}
 	}
 	if rpc.Headers.Values(routingImageHeader) != nil {
@@ -167,10 +184,41 @@ func (a *App) handleRoutingBeforeAuth(request []byte) ([]byte, error) {
 	return core.OKEnvelope(response)
 }
 
+func rejectMemberRequest(status int, message string) ([]byte, error) {
+	body, _ := json.Marshal(map[string]any{"error": map[string]string{"type": "permission_error", "message": message}})
+	return core.OKEnvelope(pluginapi.RequestInterceptResponse{
+		Terminate: true, StatusCode: status, ResponseBody: body,
+		ResponseHeaders: http.Header{"Content-Type": {jsonContentType}, "Cache-Control": {"no-store"}},
+	})
+}
+
 func (a *App) handleRoutingAfterAuth(request []byte) ([]byte, error) {
-	var rpc struct{ Headers http.Header }
+	var rpc struct {
+		Headers        http.Header
+		CallerScope    string
+		RequestedModel string
+		HostCallbackID string `json:"host_callback_id"`
+		Metadata       struct {
+			AuthIndex string `json:"selected_auth_index"`
+		}
+	}
 	if errDecode := decodeRequest(request, &rpc); errDecode != nil {
 		return nil, core.NewPluginError("invalid_request", "invalid routing request", http.StatusBadRequest)
+	}
+	// 宿主可能把同名模型同时注册到别的 provider。选中凭证后在出站前校验其归属。
+	if member, found := a.members.ResolveCallerScope(rpc.CallerScope); found {
+		if !a.Config().MembersEnabled || !member.Allows(rpc.RequestedModel) || rpc.Metadata.AuthIndex == "" {
+			return rejectMemberRequest(http.StatusForbidden, "Member model access unavailable")
+		}
+		raw, err := hostbridge.Call(rpc.HostCallbackID, pluginabi.MethodHostAuthModels, pluginapi.HostAuthModelsRequest{AuthIndex: rpc.Metadata.AuthIndex})
+		var chosen pluginapi.HostAuthModelsResponse
+		if err != nil || json.Unmarshal(raw, &chosen) != nil || len(chosen.Credentials) != 1 {
+			return rejectMemberRequest(http.StatusServiceUnavailable, "Member model catalog unavailable")
+		}
+		entry := chosen.Credentials[0]
+		if entry.AuthIndex != rpc.Metadata.AuthIndex || entry.Provider != providerKey || !slices.Contains(entry.Models, rpc.RequestedModel) {
+			return rejectMemberRequest(http.StatusForbidden, "Model is not enabled for this member")
+		}
 	}
 	var response pluginapi.RequestInterceptResponse
 	if rpc.Headers.Values(routingImageHeader) != nil {

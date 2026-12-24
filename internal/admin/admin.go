@@ -95,7 +95,9 @@ type Service struct {
 	quotaMu    sync.RWMutex
 	quotaCache map[string]quotaResult
 
-	aliasStats aliasExecutionStats
+	aliasStats  aliasExecutionStats
+	verifying   sync.Map
+	verifySlots chan struct{}
 
 	// quotaRunMu 保护 quotaRun：非 nil 表示有一轮额度查询正在后台执行。
 	// 页面刷新会取消自己的管理 RPC，但后台这一轮要照常跑完（见 quota.go）。
@@ -107,7 +109,8 @@ type Service struct {
 func New(deps Deps, registry *core.Registry, pool *auth.Pool, taskService *tasks.Service) *Service {
 	return &Service{
 		deps: deps, registry: registry, pool: pool, tasks: taskService,
-		quotaCache: map[string]quotaResult{},
+		quotaCache:  map[string]quotaResult{},
+		verifySlots: make(chan struct{}, 4),
 	}
 }
 
@@ -115,7 +118,7 @@ func New(deps Deps, registry *core.Registry, pool *auth.Pool, taskService *tasks
 func (s *Service) Registration() pluginapi.ManagementRegistrationResponse {
 	id := s.deps.Identity()
 	prefix := "/plugins/" + id.ID
-	return pluginapi.ManagementRegistrationResponse{
+	registration := pluginapi.ManagementRegistrationResponse{
 		Routes: s.managementRoutes(prefix),
 		Resources: []pluginapi.ResourceRoute{{
 			Path:        "/console",
@@ -123,6 +126,10 @@ func (s *Service) Registration() pluginapi.ManagementRegistrationResponse {
 			Description: "FreeTier 账号、额度与模型管理页。",
 		}},
 	}
+	if _, supported := s.deps.Members(); supported && s.deps.Config().MembersEnabled {
+		registration.Resources = append(registration.Resources, connectionResources()...)
+	}
+	return registration
 }
 
 func (s *Service) managementRoutes(prefix string) []pluginapi.ManagementRoute {
@@ -171,12 +178,16 @@ func (s *Service) Handle(request []byte) ([]byte, error) {
 	if s.deps == nil {
 		return nil, core.NewPluginError("admin_not_configured", "management deps are not configured", http.StatusInternalServerError)
 	}
-	var rpc pluginapi.ManagementRequest
+	var wire struct {
+		pluginapi.ManagementRequest
+		HostCallbackID string `json:"host_callback_id"`
+	}
 	if len(request) > 0 {
-		if errDecode := json.Unmarshal(request, &rpc); errDecode != nil {
+		if errDecode := json.Unmarshal(request, &wire); errDecode != nil {
 			return nil, core.NewPluginError("invalid_request", "decode request: "+errDecode.Error(), http.StatusBadRequest)
 		}
 	}
+	rpc := wire.ManagementRequest
 	method := strings.ToUpper(strings.TrimSpace(rpc.Method))
 	if method == "" {
 		method = http.MethodGet
@@ -185,7 +196,14 @@ func (s *Service) Handle(request []byte) ([]byte, error) {
 
 	switch {
 	case method == http.MethodGet && matchesResourcePath(rpc.Path, id.ID, "/console"):
+		if carriesMemberCredential(rpc.Headers) {
+			return core.OKEnvelope(connectionError(http.StatusForbidden, "forbidden"))
+		}
 		return core.OKEnvelope(HTMLResponse(http.StatusOK, PageBytes("/plugins/"+id.ID)))
+
+	case method == http.MethodGet && strings.HasPrefix(rpc.Path, "/v0/resource/plugins/"+id.ID+"/connect"):
+		// 成员资源不经过 CPA 管理鉴权。只采信 ABI 的回调 ID，不接收客户端指定的宿主上下文。
+		return core.OKEnvelope(s.handleConnection(rpc, wire.HostCallbackID))
 
 	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, "/clients/export"):
 		return core.OKEnvelope(s.handleClientExport(rpc))

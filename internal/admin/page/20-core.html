@@ -96,6 +96,12 @@
     "请先验证管理密钥": "Verify the management key first", "正在读取成员…": "Loading members…", "暂无成员，可先邀请一位成员。": "No members yet. Invite a member to get started.", "成员 ID": "Member ID", "访问状态": "Access status", "成员操作": "Member actions", "已启用": "Active", "已禁用": "Disabled", "已撤销": "Revoked", "恢复访问": "Restore access", "禁用访问": "Disable access", "撤销访问": "Revoke access", "重新签发": "Reissue key",
     "撤销后该成员无法恢复访问，确定继续？": "Revocation is permanent. Continue?", "重新签发会让旧凭证立即失效，确定继续？": "Reissuing immediately invalidates the old key. Continue?", "成员状态已更新": "Member status updated", "已签发访问凭证": "Member credential issued", "已复制成员访问凭证": "Member credential copied",
     "成员管理需要 CPA v8.1.27 或兼容版本": "Member management requires CPA v8.1.27 or a compatible version", "成员管理未启用，请在插件配置中设置 members_enabled: true": "Member management is off. Set members_enabled: true in the plugin configuration.", "成员状态暂不可用，请检查状态目录后重试": "Member state is unavailable. Check the state directory and retry.", "请输入 1 至 80 个字符的成员显示名": "Enter a display name of 1 to 80 characters", "该显示名已被邀请，请查看成员列表": "This display name is already invited. Check the member list.", "已达到 200 名成员的上限": "The 200-member limit has been reached", "找不到该成员": "Member not found", "该成员已撤销访问": "Access for this member has already been revoked", "成员状态无效": "Invalid member status",
+    "打开成员工作台": "Open member workspace", "请将入口和凭证分别交付。列表中的模型授权在重新签发时生效。": "Share the link and credential separately. List edits take effect when you reissue the key.",
+    "模型授权": "Model access", "全部启用模型": "All enabled models", "指定模型": "Selected models", "不分配模型": "No models", "用英文逗号分隔模型 ID": "Comma-separated model IDs",
+    "模型授权须为不重复的模型 ID 数组，最多 128 项，每项最多 256 字节": "Use unique model IDs, up to 128 entries of 256 bytes each",
+    "请求体解析失败，请检查 JSON 格式": "Invalid request body. Check the JSON format.",
+    "成员请求体过长": "Member request is too large", "请提供成员 ID": "Provide a member ID",
+    "将开放全部启用模型，并使旧凭证立即失效。确定重新签发？": "Grant access to all enabled models and immediately invalidate the old key. Reissue?",
   };
   function t(text) { return language === "en" && Object.prototype.hasOwnProperty.call(translations, text) ? translations[text] : text; }
   if (language === "en") {
@@ -332,6 +338,7 @@
 
   // revealKeyInput 展开密钥输入框（自动复用失败时的手动兜底）；此时不发任何请求。
   function revealKeyInput() {
+    document.body.classList.remove("admin-authorized");
     var box = document.getElementById("keyBox");
     if (box) box.hidden = false;
   }

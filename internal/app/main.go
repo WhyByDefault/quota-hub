@@ -41,14 +41,16 @@ type registration struct {
 }
 
 type registrationCapabilities struct {
-	ResponseBeforeTranslator         bool `json:"response_before_translator"`
-	Scheduler                        bool `json:"scheduler"`
-	SchedulerAcrossPriorities        bool `json:"scheduler_across_priorities"`
-	RequestInterceptor               bool `json:"request_interceptor"`
-	RequestInterceptorOmitBodyBefore bool `json:"request_interceptor_omit_body_before,omitempty"`
-	RequestInterceptorOmitBodyAfter  bool `json:"request_interceptor_omit_body_after"`
-	FrontendAuthProvider             bool `json:"frontend_auth_provider,omitempty"`
-	FrontendAuthProviderOmitBody     bool `json:"frontend_auth_provider_omit_body,omitempty"`
+	ResponseBeforeTranslator             bool `json:"response_before_translator"`
+	Scheduler                            bool `json:"scheduler"`
+	SchedulerAcrossPriorities            bool `json:"scheduler_across_priorities"`
+	RequestInterceptor                   bool `json:"request_interceptor"`
+	RequestInterceptorOmitBodyBefore     bool `json:"request_interceptor_omit_body_before,omitempty"`
+	RequestInterceptorOmitBodyAfter      bool `json:"request_interceptor_omit_body_after"`
+	FrontendAuthProvider                 bool `json:"frontend_auth_provider,omitempty"`
+	FrontendAuthProviderOmitBody         bool `json:"frontend_auth_provider_omit_body,omitempty"`
+	ResponseInterceptor                  bool `json:"response_interceptor,omitempty"`
+	ResponseInterceptorOmitRequestBodies bool `json:"response_interceptor_omit_request_bodies,omitempty"`
 
 	ModelProvider      bool   `json:"model_provider"`
 	AuthProvider       bool   `json:"auth_provider"`
@@ -121,6 +123,8 @@ func (a *App) HandleMethod(method string, request []byte) ([]byte, error) {
 		return a.handleRoutingAfterAuth(request)
 	case pluginabi.MethodResponseNormalizeBefore:
 		return a.handleResponseNormalizeBefore(request)
+	case pluginabi.MethodResponseInterceptAfter:
+		return a.handleMemberModelList(request)
 
 	case pluginabi.MethodQuotaIdentifier:
 		return core.OKEnvelope(identifierResponse{Identifier: providerKey})
@@ -257,14 +261,16 @@ func (a *App) Registration() registration {
 			GitHubRepository: pluginRepository,
 		},
 		Capabilities: registrationCapabilities{
-			ResponseBeforeTranslator:         true,
-			Scheduler:                        cfg.CostPriorityRouting || cfg.ImageAwareRouting,
-			SchedulerAcrossPriorities:        cfg.CostPriorityRouting || cfg.ImageAwareRouting,
-			RequestInterceptor:               cfg.ImageAwareRouting || members,
-			RequestInterceptorOmitBodyBefore: members && !cfg.ImageAwareRouting,
-			RequestInterceptorOmitBodyAfter:  cfg.ImageAwareRouting || members,
-			FrontendAuthProvider:             members,
-			FrontendAuthProviderOmitBody:     members,
+			ResponseBeforeTranslator:             true,
+			Scheduler:                            cfg.CostPriorityRouting || cfg.ImageAwareRouting,
+			SchedulerAcrossPriorities:            cfg.CostPriorityRouting || cfg.ImageAwareRouting,
+			RequestInterceptor:                   cfg.ImageAwareRouting || members,
+			RequestInterceptorOmitBodyBefore:     members && !cfg.ImageAwareRouting,
+			RequestInterceptorOmitBodyAfter:      cfg.ImageAwareRouting || members,
+			FrontendAuthProvider:                 members,
+			FrontendAuthProviderOmitBody:         members,
+			ResponseInterceptor:                  members,
+			ResponseInterceptorOmitRequestBodies: members,
 
 			ModelProvider: true,
 			AuthProvider:  true,

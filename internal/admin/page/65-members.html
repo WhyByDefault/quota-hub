@@ -9,6 +9,47 @@
   var memberInviteButton = document.getElementById("memberInviteButton");
   var memberBusy = false;
   var memberLoaded = false;
+  var memberGuide = document.getElementById("memberGuide");
+  var inviteGrant = memberGrantEditor(document.getElementById("memberGrant"), null, t("邀请成员"));
+
+  function memberGrantEditor(box, models, name) {
+    var select = el("select");
+    select.setAttribute("aria-label", name + " · " + t("模型授权"));
+    [["all","全部启用模型"], ["list","指定模型"], ["none","不分配模型"]].forEach(function (item) {
+      var option = el("option", t(item[1]));
+      option.value = item[0];
+      select.appendChild(option);
+    });
+    select.value = models == null ? "all" : models.length ? "list" : "none";
+    var input = el("input");
+    input.type = "text";
+    input.placeholder = t("用英文逗号分隔模型 ID");
+    input.setAttribute("aria-label", name + " · " + input.placeholder);
+    input.autocomplete = "off";
+    input.value = (models || []).join(", ");
+    function update() { input.hidden = select.value !== "list"; }
+    select.addEventListener("change", update);
+    box.appendChild(select);
+    box.appendChild(input);
+    update();
+    return {
+      reset: function () { select.value = "all"; input.value = ""; update(); },
+      apply: function (payload) {
+        if (select.value === "all") return true;
+        var ids = select.value === "none" ? [] : input.value.split(",").map(function (id) { return id.trim(); });
+        if (ids.length > 128 || new Set(ids).size !== ids.length || ids.some(function (id) {
+          return !id || /[\s{}\x00-\x1f\x7f-\x9f\ufffd]/.test(id) ||
+            id.includes("qh-member-") || id.includes("qh-session-") || new TextEncoder().encode(id).length > 256;
+        })) {
+          memberStatus.textContent = t("模型授权须为不重复的模型 ID 数组，最多 128 项，每项最多 256 字节");
+          input.focus();
+          return false;
+        }
+        payload.allowed_models = ids;
+        return true;
+      }
+    };
+  }
 
   function hideMemberKey() {
     memberKey.value = "";
@@ -18,13 +59,15 @@
   function updateMemberControls() {
     memberName.disabled = memberInviteButton.disabled = memberBusy || !memberLoaded;
     memberRefresh.disabled = memberBusy;
-    memberList.querySelectorAll("button").forEach(function (button) {
+    memberGuide.hidden = !memberLoaded;
+    memberPanel.querySelectorAll("#memberList button, .member-grant select, .member-grant input").forEach(function (button) {
       button.disabled = memberBusy || !memberLoaded;
     });
   }
 
   function resetMemberPanel() {
     hideMemberKey();
+    inviteGrant.reset();
     memberLoaded = false;
     memberList.replaceChildren();
     memberStatus.textContent = t("请先验证管理密钥");
@@ -46,7 +89,7 @@
     }
     var table = el("table");
     var headings = table.createTHead().insertRow();
-    ["成员显示名", "成员 ID", "访问状态", "成员操作"].forEach(function (label) {
+    ["成员显示名", "成员 ID", "访问状态", "模型授权", "成员操作"].forEach(function (label) {
       var heading = el("th", t(label));
       heading.scope = "col";
       headings.appendChild(heading);
@@ -58,9 +101,15 @@
       row.insertCell().appendChild(el("code", member.id));
       var status = { active: "已启用", disabled: "已禁用", revoked: "已撤销" };
       row.insertCell().textContent = t(status[member.status] || member.status);
+      var grantBox = el("div", null, "member-grant");
+      row.insertCell().appendChild(grantBox);
       var actions = el("div", null, "row");
       row.insertCell().appendChild(actions);
-      if (member.status === "revoked") return;
+      if (member.status === "revoked") {
+        grantBox.textContent = member.allowed_models == null ? t("全部启用模型") : member.allowed_models.join(", ") || t("不分配模型");
+        return;
+      }
+      var grant = memberGrantEditor(grantBox, member.allowed_models, member.display_name);
       var active = member.status === "active";
       memberAction(actions, active ? "禁用访问" : "恢复访问", function () {
         changeMember(function () {
@@ -68,8 +117,12 @@
         });
       });
       memberAction(actions, "重新签发", function () {
-        if (!window.confirm(t("重新签发会让旧凭证立即失效，确定继续？"))) return;
-        changeMember(function () { return api("POST", "/members/rotate", { id: member.id }); });
+        var payload = { id: member.id };
+        if (!grant.apply(payload)) return;
+        var message = member.allowed_models != null && payload.allowed_models == null
+          ? t("将开放全部启用模型，并使旧凭证立即失效。确定重新签发？") : t("重新签发会让旧凭证立即失效，确定继续？");
+        if (!window.confirm(message)) return;
+        changeMember(function () { return api("POST", "/members/rotate", payload); });
       });
       memberAction(actions, "撤销访问", function () {
         if (!window.confirm(t("撤销后该成员无法恢复访问，确定继续？"))) return;
@@ -135,8 +188,10 @@
 
   document.getElementById("memberInvite").addEventListener("submit", function (event) {
     event.preventDefault();
-    changeMember(function () { return api("POST", "/members", { display_name: memberName.value.trim() }); },
-      function () { memberName.value = ""; });
+    var payload = { display_name: memberName.value.trim() };
+    if (!inviteGrant.apply(payload)) return;
+    changeMember(function () { return api("POST", "/members", payload); },
+      function () { memberName.value = ""; inviteGrant.reset(); });
   });
   memberPanel.addEventListener("toggle", function () {
     if (memberPanel.open) loadMembers();

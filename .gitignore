@@ -49,3 +49,6 @@ coverage.out
 # cgo 中间产物（go build -buildmode=c-shared 的副产物）
 cgo-gcc-input-*.o
 *.o
+
+# 独立前端工程的安装目录，嵌入静态资源另行纳入版本管理。
+/web/node_modules/
