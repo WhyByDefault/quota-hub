@@ -19,6 +19,10 @@ const entry = '/v0/resource/plugins/freetier/connect'
 const baseURL = origin + '/v1'
 const key = 'qh-member-' + 'a'.repeat(64)
 const model = 'demo-model'
+const catalogModel = {
+  id: model, sources: ['fixture'], context_length: 1024, images: false, tools: false, min_rate: null, max_rate: null,
+}
+const profile = { display_name: 'Fixture', base_url: baseURL, models: [catalogModel] }
 const preview = {
   id: 'opencode', model, base_url: baseURL, filename: 'opencode.json', instructions: 'Demo config',
   content: '{"model":"demo-model"}',
@@ -56,12 +60,10 @@ async function openConnection(t, replies = {}) {
     }
     const action = url.pathname.split('/').at(-1)
     calls.push(action)
-    if (replies[action]) return route.fulfill(await replies[action]())
+    if (replies[action]) return route.fulfill(await replies[action](url))
     const data = {
       login: { token: 'qh-session-' + 'b'.repeat(64), expires_in: 900 },
-      me: { display_name: 'Fixture', base_url: baseURL, models: [{
-        id: model, sources: ['fixture'], context_length: 1024, images: false, tools: false, min_rate: null, max_rate: null,
-      }] },
+      me: profile,
       export: preview, verify: guide, logout: {},
     }
     assert.ok(Object.hasOwn(data, action), `意外请求 ${action}`)
@@ -135,3 +137,54 @@ test('配置可单独重试，指引重新鉴权失败会统一清理两个面�
   assert.equal(await config.count(), 0)
   assert.equal(await verification.count(), 0)
 })
+
+for (const [failed, nextModel] of [['export', 'replacement-model'], ['verify', 'replacement-model'], ['export', model]]) {
+  test(`${failed} 模型不可用时刷新目录并恢复 ${nextModel} 的预览和指引`, async t => {
+    const refreshing = Promise.withResolvers()
+    const catalog = Promise.withResolvers()
+    const updated = { ...profile, models: [{ ...catalogModel, id: nextModel }] }
+    const nextPreview = { ...preview, model: nextModel, content: JSON.stringify({ model: nextModel }) }
+    const nextGuide = { ...guide, model: nextModel, content: guide.content + ' --data ' + nextModel }
+    let catalogReads = 0
+    let refreshed = false
+    t.after(() => catalog.resolve({ json: updated }))
+
+    const modelsRequested = { export: [], verify: [] }
+    const respond = (panel, url, initial, replacement) => {
+      const requested = url.searchParams.get('model')
+      modelsRequested[panel].push(requested)
+      if (!refreshed && panel === failed) return { status: 403, json: { code: 'model_unavailable' } }
+      return { json: requested === nextModel && refreshed ? replacement : initial }
+    }
+    const { page, config, verification } = await openConnection(t, {
+      me: () => {
+        if (++catalogReads === 1) return { json: profile }
+        refreshing.resolve()
+        return catalog.promise
+      },
+      export: url => respond('export', url, preview, nextPreview),
+      verify: url => respond('verify', url, guide, nextGuide),
+    })
+    const failedPanel = failed === 'export' ? config : verification
+    const readyPanel = failed === 'export' ? verification : config
+    const readyContent = failed === 'export' ? guide.content : preview.content
+    const refresh = failedPanel.getByRole('button', { name: 'Refresh models', exact: true })
+
+    await readyPanel.getByText(readyContent, { exact: true }).waitFor()
+    await refresh.click()
+    await refreshing.promise
+    assert.equal(await refresh.isDisabled(), true)
+    assert.equal(await readyPanel.getByText(readyContent, { exact: true }).isVisible(), true)
+    assert.deepEqual(modelsRequested, { export: [model], verify: [model] })
+
+    refreshed = true
+    catalog.resolve({ json: updated })
+    await config.getByText(nextPreview.content, { exact: true }).waitFor()
+    await verification.getByText(nextModel === model ? guide.content : nextGuide.content, { exact: true }).waitFor()
+    assert.equal(await page.locator('#model').inputValue(), nextModel)
+    assert.deepEqual(modelsRequested, {
+      export: [model, nextModel],
+      verify: nextModel === model ? [model] : [model, nextModel],
+    })
+  })
+}

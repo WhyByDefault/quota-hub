@@ -65,13 +65,16 @@ function useProfile(session: Session) {
     current.current = controller
     if (!quiet) setProfile(undefined)
     setError(undefined)
-    session.profile(controller.signal).then(data => {
-      if (!controller.signal.aborted) setProfile(data)
+    return session.profile(controller.signal).then(data => {
+      if (controller.signal.aborted) return
+      setProfile(data)
+      return data
     }, error => {
       if (!controller.signal.aborted) {
         setProfile(undefined)
         setError(failure(error))
       }
+      return undefined
     })
   }, [session])
   useEffect(() => {
@@ -145,6 +148,7 @@ function Workspace(props: LocaleProps & { session: Session; logout: () => void }
     </section>
     if (page === 'connect') return <Connection session={session} profile={profile} selection={selection}
       language={props.language} t={t} change={change} confirmed={confirmedNow}
+      refreshModels={() => refresh(true)}
       onConfirmed={value => { setChoice(selection); setConfirmed(value) }} />
     return <>
       {page === 'overview' && (confirmedNow ? <section className="panel stack">

@@ -35,11 +35,11 @@ CPA v8.1.27 的插件资源只支持 GET，且不经过管理鉴权。以下操�
 
 `/verify` 只读取已授权模型的目录并生成示例。成员在本机设置 `QUOTA_HUB_KEY` 后手动执行命令，收到 HTTP 200 后可在当前工作台会话内确认成功。自动验证待 CPA 宿主支持禁止重定向后恢复。 [Issue #25](https://github.com/WhyByDefault/quota-hub/issues/25)
 
-成员工作台不保存用量和调用历史。配置与指引分别加载和重试。复制、下载或确认前会重新查询当前授权，内容变化时先刷新对应面板。导出文件只包含本机填入 Key 的指引或环境变量引用。
+成员工作台不保存用量和调用历史。配置与指引分别加载和重试。所选模型不可用时，可在对应面板刷新目录。复制、下载或确认前会重新查询当前授权，内容变化时先刷新对应面板。导出文件只包含本机填入 Key 的指引或环境变量引用。
 
 ## 回归
 
 - 在仓库根目录运行 `./tests/e2e/members_http.sh`。脚本使用预先缓存的 CPA v8.1.27 和 Go 1.26.10 镜像，合成凭证和容器回环上游，无外网及本机端口映射。
 - 在 1440×960 和 390×844 视口切换中英文，检查模型卡片、长预览折行、复制拒绝回退、下载文件、最小调用指引和自确认状态。按 Ctrl/⌘ + K 可打开跳转菜单，按 1–7 选择页面，Esc 关闭并回到触发位置。
 - 复核未分配、禁用、撤销和轮换，并在加载时切换客户端或模型。会话失效应回到登录页，同时清空配置和指引。
-- 构建后可用已有的 Playwright 和 Chromium 运行 `PLAYWRIGHT_MODULE=/path/to/playwright-core CHROME_EXECUTABLE=/path/to/chrome node --test tests/connection.browser.mjs`。`CHROME_EXECUTABLE` 可省略以使用 Playwright 管理的 Chromium。回归使用模拟接口，覆盖配置成功而指引失败或延迟、面板独立重试，以及会话失效清理。
+- 构建后可用已有的 Playwright 和 Chromium 运行 `PLAYWRIGHT_MODULE=/path/to/playwright-core CHROME_EXECUTABLE=/path/to/chrome node --test tests/connection.browser.mjs`。`CHROME_EXECUTABLE` 可省略以使用 Playwright 管理的 Chromium。回归使用模拟接口，覆盖配置成功而指引失败或延迟、面板独立重试、模型不可用时刷新目录，以及会话失效清理。

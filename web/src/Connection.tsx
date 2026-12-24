@@ -12,6 +12,7 @@ interface ConnectionProps {
   language: Language
   t: Translate
   change: (value: Selection) => void
+  refreshModels: () => Promise<Profile | undefined>
   onConfirmed: (value: boolean) => void
 }
 
@@ -43,7 +44,7 @@ function ConfigPreview({ snippet, t, error, retry, busy, perform }: {
 }) {
   if (error) return <section className="panel preview row">
     <p role="alert" className="warning">{t(error)}</p>
-    <button onClick={retry}>{t('retry')}</button>
+    <button disabled={busy} onClick={retry}>{t(error === 'model_unavailable' ? 'refresh' : 'retry')}</button>
   </section>
   if (!snippet) return <section className="panel preview muted" role="status">{t('loading')}</section>
   return <section className="panel preview">
@@ -79,7 +80,7 @@ function VerificationGuide({ t, guide, error, retry, confirmed, busy, perform }:
     <p className="muted">{t('verifyNote')}</p>
     {error ? <div className="row">
       <p role="alert" className="warning">{t(error)}</p>
-      <button onClick={retry}>{t('retry')}</button>
+      <button disabled={busy} onClick={retry}>{t(error === 'model_unavailable' ? 'refresh' : 'retry')}</button>
     </div> : !guide ? <p className="muted" role="status">{t('loading')}</p> : <>
       <div className="row">
         <h3 id="verification-command">{t('minimalRequest')}</h3>
@@ -106,7 +107,7 @@ function VerificationGuide({ t, guide, error, retry, confirmed, busy, perform }:
 }
 
 export function Connection(props: ConnectionProps) {
-  const { t, language, session, profile, selection, confirmed, change, onConfirmed } = props
+  const { t, language, session, profile, selection, confirmed, change, refreshModels, onConfirmed } = props
   const { client, model } = selection
   const [snippet, setSnippet] = useState<Snippet>()
   const [previewError, setPreviewError] = useState<Failure>()
@@ -172,6 +173,28 @@ export function Connection(props: ConnectionProps) {
     fallback.current?.select()
     fallback.current?.scrollIntoView({ block: 'nearest' })
   }, [manual])
+
+  async function retryPanel(forGuide: boolean) {
+    const error = forGuide ? guideError : previewError
+    const retry = forGuide ? setGuideAttempt : setPreviewAttempt
+    if (error !== 'model_unavailable') {
+      retry(v => v + 1)
+      return
+    }
+    const signal = (forGuide ? guideRequest : previewRequest).current?.signal
+    if (!signal || (forGuide ? guideBusy : previewBusy)) return
+    const setBusy = forGuide ? setGuideBusy : setPreviewBusy
+    setBusy(true)
+    try {
+      const updated = await refreshModels()
+      // 目录变更会触发现有选择逻辑，目录未变时只重试报错面板。
+      if (updated && !signal.aborted && JSON.stringify(updated.models.map(item => item.id)) === ids) {
+        retry(v => v + 1)
+      }
+    } finally {
+      if (!signal.aborted) setBusy(false)
+    }
+  }
 
   async function perform(action: ExportAction) {
     const forGuide = action === 'copyGuide' || action === 'confirm'
@@ -250,12 +273,12 @@ export function Connection(props: ConnectionProps) {
       </div>
     </section>
     <ConfigPreview key={snippet?.content} snippet={snippet} t={t} error={previewError}
-      busy={previewBusy} perform={perform} retry={() => setPreviewAttempt(v => v + 1)} />
+      busy={previewBusy} perform={perform} retry={() => retryPanel(false)} />
     {manual && <label className="stack panel manual">
       <span role="status">{t('manual')}</span>
       <textarea value={manual} ref={fallback} readOnly onFocus={event => event.target.select()} />
     </label>}
-    <VerificationGuide t={t} guide={guide} error={guideError} retry={() => setGuideAttempt(v => v + 1)}
+    <VerificationGuide t={t} guide={guide} error={guideError} retry={() => retryPanel(true)}
       confirmed={confirmed} busy={guideBusy} perform={perform} />
     {notice && <div className="toast" role="status">{t(notice)}</div>}
   </div>
