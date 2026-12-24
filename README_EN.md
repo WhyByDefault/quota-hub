@@ -209,6 +209,31 @@ In the Models table of the console, click the name in the **Model ID** column or
 
 When a Trae SSE response carries business code `4011` inside HTTP 200, CPA receives a rate-limit error and cools down the affected credential. CPA can select a healthy channel in the pool before the first chunk. Once a chunk has reached the client, the stream ends with the rate-limit error, and the cooldown applies to subsequent routing. See the [Issue #28 investigation](docs/issue-28-trae-4011.md).
 
+#### Free-only pools
+
+Set `free_pool_aliases` under `plugins.configs.freetier`. The list is empty by default. A name locks an existing alias pool. An entry of the form `alias=vendor-instance:official-model-id` adds a target under that name. You can share a model across several free-only aliases. Each vendor instance can contribute one target per pool. Conflicting targets for the same vendor are rejected.
+
+```yaml
+free_pool_aliases:
+  - "my-existing-free-alias"
+  - "my-free-pool=workbuddyglobal:your-model-id"
+```
+
+Admission requires an explicit numeric zero in the upstream catalog, such as `0`, `0x`, `0×`, or `x0.00 credits`. Labels such as “free” and “low”, missing fields, and malformed values are ineligible. The decimal text is checked directly, including tiny positive values. When the catalog exposes multiple active rate tiers, each one must explicitly be zero. Account-scoped evidence applies to the observed account. Region-wide evidence applies to its vendor instance. The display cache still serves existing catalogs and ordinary routing. Startup and vendor configuration reloads require a current catalog observation before admission.
+
+A refresh that observes a nonzero or unknown rate immediately removes that target from free-only routing. A failed refresh also withdraws the affected rate evidence. A later explicit zero automatically restores eligibility, subject to account enablement, model exclusion and disablement, health, image support, and host selection rules. Ordinary aliases, direct model IDs, and cached catalog entries remain usable according to their existing rules. CPA may still publish configured pool names so they can serve again after recovery. An empty pool returns HTTP 503, `free_pool_empty`, and the action `check_free_pool`. If CPA finds no model before calling the plugin, its usual model-unavailable response applies. Locked pools cannot fall back to paid channels or another pool.
+
+With `notify_alerts` and Webhook or SMTP configured, a zero-to-nonzero or zero-to-unknown transition sends one alert listing the affected model and aliases, including aliases that lost their last eligible billing target. A later recovery re-arms alerts. Delivery uses the existing background retry and channel fallback. Rate observations and audit events persist in `state.json`, which remains compatible with older files.
+
+`GET /v0/management/plugins/freetier/models/free-pools` reads a local snapshot. It requires CPA management authentication and returns `Cache-Control: no-store`. Anonymous callers, member credentials, and native proxy keys cannot read it.
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | Currently `1`. |
+| `pools[]` | The `alias`, billing-eligible `members`, and `removed` targets. Read `/health` and `/models/availability` for live host and account health. |
+| `members[]`, `removed[]` | `vendor_id`, official `model_id`, derived `account_id` for account-scoped observations, `rate`, UTC `changed_at`, and `reason`. Rate is decimal text or `null` when unknown. Removal reasons include `rate_unverified`, `rate_unknown`, `rate_nonzero`, `disabled`, and `alias_conflict`. |
+| `audit[]` | Up to 100 recent changes, newest first. Includes `vendor_id`, `model_id`, optional `account_id`, `previous_rate`, `rate`, UTC `at`, `reason`, `aliases`, and `empty_aliases`. Audit rates use an empty string for unknown. Recovery uses `rate_restored`. The local state retains the appended history. |
+
 ### 4. Account Aliases
 
 The Account column in the account overview shows the nickname/email returned by upstream by default; some platforms only provide an immutable default nickname, making multiple accounts hard to distinguish. Click the name in that column or the `✎` icon to set a custom alias; the editor prefills the current name, and the display order becomes **alias → upstream nickname/email → file name → account ID**. Saving an empty value or entering the original name counts as no alias (the record is cleared and the upstream name is used); behavior is unchanged when no alias is set.

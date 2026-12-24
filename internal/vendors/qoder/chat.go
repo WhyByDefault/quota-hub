@@ -2,6 +2,7 @@ package qoder
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -862,7 +863,9 @@ func (c *BearerClient) callGet(ctx context.Context, fullURL string) (map[string]
 	// 会让日志在每次目录刷新时膨胀几 KB，真正有用的错误行被埋掉。
 	logger.Debug("callGet 响应（%d 字节）", len(data))
 	var result map[string]interface{}
-	if err := json.Unmarshal(data, &result); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&result); err != nil || decoder.Decode(new(any)) != io.EOF {
 		return nil, fmt.Errorf("Qoder 查询响应格式无效")
 	}
 	return result, nil
@@ -1323,17 +1326,24 @@ func UnixMs() int64 {
 }
 
 func FloatVal(m map[string]interface{}, key string) float64 {
-	v, _ := m[key].(float64)
-	return v
+	value := FloatPtr(m, key)
+	if value == nil {
+		return 0
+	}
+	return *value
 }
 
 // FloatPtr 取可选数值：缺字段返回 nil，显式 0 返回指向 0 的指针。
 func FloatPtr(m map[string]interface{}, key string) *float64 {
-	v, ok := m[key].(float64)
-	if !ok {
-		return nil
+	switch value := m[key].(type) {
+	case float64:
+		return &value
+	case json.Number:
+		if parsed, err := value.Float64(); err == nil {
+			return &parsed
+		}
 	}
-	return &v
+	return nil
 }
 
 const (
@@ -1507,6 +1517,7 @@ type Model struct {
 	MaxInputTokens  int    `json:"max_input_tokens,omitempty"`
 	// PriceFactor 是上游计费倍率；用指针区分「没给」与「显式 0」（限免）。
 	PriceFactor *float64 `json:"price_factor,omitempty"`
+	catalogRate string
 }
 
 // NewBridge 创建 API 转换桥接。
@@ -1617,6 +1628,7 @@ func parseModels(resp map[string]interface{}) []Model {
 		"nap", "byok_enterprise", "byok_teams"}
 
 	seen := make(map[string]bool)
+	rates := make(map[string]string)
 	out := make([]Model, 0, 16)
 	appendCat := func(rawList []interface{}, onlyEnabled bool) {
 		for _, it := range rawList {
@@ -1625,7 +1637,7 @@ func parseModels(resp map[string]interface{}) []Model {
 				continue
 			}
 			key := strings.TrimSpace(StrVal(m, "key"))
-			if key == "" || seen[key] {
+			if key == "" {
 				continue
 			}
 			if onlyEnabled {
@@ -1633,8 +1645,12 @@ func parseModels(resp map[string]interface{}) []Model {
 					continue
 				}
 			}
-			seen[key] = true
-			out = append(out, modelFromMap(m))
+			raw, _ := m["price_factor"].(json.Number)
+			rates[key] = core.MergeCatalogRate(rates, key, raw.String())
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, modelFromMap(m))
+			}
 		}
 	}
 	for _, cat := range mainCats {
@@ -1646,6 +1662,9 @@ func parseModels(resp map[string]interface{}) []Model {
 		if rawList, ok := resp[cat].([]interface{}); ok {
 			appendCat(rawList, true)
 		}
+	}
+	for i := range out {
+		out[i].catalogRate = rates[out[i].Key]
 	}
 	return out
 }
@@ -1755,7 +1774,14 @@ func (b *Bridge) CallQoderWithOpts(ctx context.Context, agent string, messages [
 	// 内部 model.key（dmodel）。上游对未知 key 会走兜底返回内容但不计 quota，
 	// 所以这一步失败即等于「请求成功、dashboard 无用量」。
 	originalModel := model
-	model = b.resolveModel(agent, model)
+	if core.IsFreePool(ctx) {
+		model = b.models.freeKey(ctx, model)
+		if model == "" {
+			return core.FreePoolModelError()
+		}
+	} else {
+		model = b.resolveModel(agent, model)
+	}
 	if model != originalModel {
 		logger.Debug("已完成 Qoder 模型映射")
 	}

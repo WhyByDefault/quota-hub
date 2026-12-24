@@ -29,7 +29,8 @@ type Model struct {
 	SupportsImages bool `json:"supports_images,omitempty"`
 	// Credits 是上游 credit[].ratio_display 的基础档文案（形如 "0.7x"）。
 	// 空串表示上游没给——不能当成 0（0 在控制台的含义是「免费」）。
-	Credits string `json:"credits,omitempty"`
+	Credits     string `json:"credits,omitempty"`
+	catalogRate string
 	// Benefit 标记该模型走每日免费福利额度（请求头 maas_type: benefit）。
 	Benefit bool `json:"benefit,omitempty"`
 }
@@ -160,6 +161,23 @@ func baseCreditDisplay(tiers []creditTier) string {
 	return fallback
 }
 
+// catalogCreditRate 要求从基础档起的所有生效档位都明确为零。
+func catalogCreditRate(tiers []creditTier) string {
+	hasBase := false
+	proof := make(map[string]string, 1)
+	for _, tier := range tiers {
+		if status := strings.TrimSpace(tier.Status); status != "" && status != "0" {
+			continue
+		}
+		hasBase = hasBase || tier.InputFrom == nil || *tier.InputFrom == 0
+		proof["rate"] = core.MergeCatalogRate(proof, "rate", tier.RatioDisplay)
+	}
+	if proof["rate"] == "0" && !hasBase {
+		return ""
+	}
+	return proof["rate"]
+}
+
 // builtinEntry 是 /v1/model/builtin 的 builtinModels[] 条目。
 type builtinEntry struct {
 	ModelID        string       `json:"model_id"`
@@ -211,6 +229,7 @@ func parseBuiltinModels(body []byte) ([]Model, error) {
 			SupportsTools:  true,
 			SupportsImages: entry.SupportsImages,
 			Credits:        baseCreditDisplay(entry.Credit),
+			catalogRate:    catalogCreditRate(entry.Credit),
 		})
 	}
 	return models, nil

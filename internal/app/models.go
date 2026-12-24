@@ -62,7 +62,7 @@ func (a *App) handleModelForAuth(request []byte) ([]byte, error) {
 	if !a.models.RealmEnabled(vendor.Region()) {
 		return core.OKEnvelope(pluginapi.ModelResponse{Provider: providerKey})
 	}
-	models, errModels := core.ModelsFor(vendor, ctx, credential)
+	models, errModels := a.models.ProbeForAuth(ctx, vendor, credential, rpc.AuthID)
 	if errModels != nil {
 		// 探测失败 ≠ 该凭证没有模型。进程内模型缓存挂在 App 实例上，热重载后
 		// 随旧实例一起消失，宿主重新加载每个凭证都会现场探测一轮；上游一次抖动
@@ -80,7 +80,7 @@ func (a *App) handleModelForAuth(request []byte) ([]byte, error) {
 			vendor.ID(), len(cached), errModels)
 		// 回退只读已有目录，避免用本次失败探测的空倍率覆盖缓存或刷新成功时间。
 		models = cached
-	} else if !a.models.CacheProbedModels(vendor.ID(), models) {
+	} else if len(models) == 0 {
 		// 只缓存成功探测的官方清单，空清单交给宿主淘汰坏凭证。
 		logger.Info("按授权查模型：%s 未返回模型（宿主将丢弃该凭证）", vendor.ID())
 	}

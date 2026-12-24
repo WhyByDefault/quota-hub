@@ -42,6 +42,7 @@ type registration struct {
 
 type registrationCapabilities struct {
 	ResponseBeforeTranslator             bool `json:"response_before_translator"`
+	ModelRouter                          bool `json:"model_router,omitempty"`
 	Scheduler                            bool `json:"scheduler"`
 	SchedulerAcrossPriorities            bool `json:"scheduler_across_priorities"`
 	RequestInterceptor                   bool `json:"request_interceptor"`
@@ -115,6 +116,8 @@ func (a *App) HandleMethod(method string, request []byte) ([]byte, error) {
 		return a.handleExecutorCountTokens(request)
 	case pluginabi.MethodExecutorHTTPRequest:
 		return a.handleExecutorHTTPRequest(request)
+	case pluginabi.MethodModelRoute:
+		return a.handleFreePoolRoute(request)
 	case pluginabi.MethodSchedulerPick:
 		return a.handleSchedulerPick(request)
 	case pluginabi.MethodRequestInterceptBefore:
@@ -253,6 +256,7 @@ func (a *App) Registration() registration {
 	cfg := a.Config()
 	hostSchema := a.hostSchema.Load()
 	members := cfg.MembersEnabled && supportsMemberAuth(hostSchema)
+	freePools := len(cfg.FreePoolAliases) != 0
 	return registration{
 		SchemaVersion: negotiatedSchemaVersion(hostSchema),
 		Metadata: pluginapi.Metadata{
@@ -263,11 +267,12 @@ func (a *App) Registration() registration {
 		},
 		Capabilities: registrationCapabilities{
 			ResponseBeforeTranslator:             true,
-			Scheduler:                            cfg.CostPriorityRouting || cfg.ImageAwareRouting,
-			SchedulerAcrossPriorities:            cfg.CostPriorityRouting || cfg.ImageAwareRouting,
-			RequestInterceptor:                   cfg.ImageAwareRouting || members,
-			RequestInterceptorOmitBodyBefore:     members && !cfg.ImageAwareRouting,
-			RequestInterceptorOmitBodyAfter:      cfg.ImageAwareRouting || members,
+			ModelRouter:                          freePools,
+			Scheduler:                            cfg.CostPriorityRouting || cfg.ImageAwareRouting || freePools,
+			SchedulerAcrossPriorities:            cfg.CostPriorityRouting || cfg.ImageAwareRouting || freePools,
+			RequestInterceptor:                   cfg.ImageAwareRouting || members || freePools,
+			RequestInterceptorOmitBodyBefore:     (members || freePools) && !cfg.ImageAwareRouting,
+			RequestInterceptorOmitBodyAfter:      cfg.ImageAwareRouting || members || freePools,
 			FrontendAuthProvider:                 members,
 			ResponseInterceptor:                  members,
 			ResponseInterceptorOmitRequestBodies: members,

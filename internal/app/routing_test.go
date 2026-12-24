@@ -540,3 +540,17 @@ func TestRoutingToolOutputIgnoresSiblingContent(t *testing.T) {
 		})
 	}
 }
+
+func TestFreePoolRejectsPaidCandidatesAndNativeFallback(t *testing.T) {
+	a, candidates := routingTestApp(t)
+	a.models.Configure(admin.ModelSettings{FreePoolAliases: []string{"ds-v4.1-flash"}})
+	candidates = append(candidates, pluginapi.SchedulerAuthCandidate{ID: "native", Provider: "openai"})
+	result := a.pickRoute(pluginapi.SchedulerPickRequest{Model: "DS-V4.1-FLASH", Candidates: candidates})
+	if !result.Handled || !result.Reject || result.RejectCode != freePoolEmpty || result.RejectHTTPStatus != 503 {
+		t.Fatalf("展示缓存或宿主原生候选绕过了门禁：%+v", result)
+	}
+	original := a.pickRoute(pluginapi.SchedulerPickRequest{Model: "traecn-deepseek-v4.1-flash", Candidates: candidates[:1]})
+	if original.Reject || len(original.ExcludeCandidates) > 0 {
+		t.Fatalf("纯免费锁影响了直连：%+v", original)
+	}
+}

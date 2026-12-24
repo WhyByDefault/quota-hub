@@ -46,6 +46,11 @@ type routeChannel struct {
 func (a *App) pickRoute(rpc pluginapi.SchedulerPickRequest) pluginapi.SchedulerPickResponse {
 	cfg := a.Config()
 	image := cfg.ImageAwareRouting && http.Header(rpc.Options.Headers).Get(routingImageHeader) == "1"
+	if a.models.HasFreePools() || http.Header(rpc.Options.Headers).Get(freePoolHeader) != "" {
+		if decision, locked := a.pickFreePool(rpc, image); locked {
+			return decision
+		}
+	}
 	var result pluginapi.SchedulerPickResponse
 	_, model := a.registry.SplitModelID(rpc.Model)
 	model = strings.TrimSpace(model)
@@ -204,11 +209,26 @@ func (a *App) handleRoutingBeforeAuth(request []byte) ([]byte, error) {
 			return rejectMemberRequest(http.StatusForbidden, "Model is not enabled or assigned to this member")
 		}
 	}
-	if rpc.Headers.Values(routingImageHeader) != nil {
-		response.ClearHeaders = []string{routingImageHeader}
+	requested := core.FirstNonEmpty(rpc.RequestedModel, rpc.Model)
+	if rpc.Headers.Values(freePoolHeader) != nil {
+		response.ClearHeaders = append(response.ClearHeaders, freePoolHeader)
 	}
-	if a.Config().ImageAwareRouting && hasImageInput(rpc.Body) {
-		response.Headers = http.Header{routingImageHeader: {"1"}}
+	image := a.Config().ImageAwareRouting && hasImageInput(rpc.Body)
+	if alias := a.models.FreeAlias(requested); alias != "" {
+		ctx := hostbridge.WithCallbackID(context.Background(), rpc.HostCallbackID)
+		if !a.freePoolAvailable(ctx, requested, alias, image) {
+			return rejectFreePool()
+		}
+		response.Headers = http.Header{freePoolHeader: {alias}}
+	}
+	if rpc.Headers.Values(routingImageHeader) != nil {
+		response.ClearHeaders = append(response.ClearHeaders, routingImageHeader)
+	}
+	if image {
+		if response.Headers == nil {
+			response.Headers = make(http.Header)
+		}
+		response.Headers.Set(routingImageHeader, "1")
 	}
 	return core.OKEnvelope(response)
 }
@@ -251,6 +271,13 @@ func (a *App) handleRoutingAfterAuth(request []byte) ([]byte, error) {
 			entry.Provider != providerKey || !slices.Contains(entry.Models, rpc.RequestedModel) {
 			return rejectMemberRequest(http.StatusForbidden, "Model is not enabled for this member")
 		}
+	}
+	requested := core.FirstNonEmpty(rpc.RequestedModel, rpc.Model)
+	alias := a.models.FreeAlias(requested)
+	marked := rpc.Headers.Get(freePoolHeader)
+	if (marked != "" && alias != marked) ||
+		(alias != "" && !freePoolSelectedProvider(rpc.HostCallbackID, rpc.Metadata.AuthIndex)) {
+		return rejectFreePool()
 	}
 	var response pluginapi.RequestInterceptResponse
 	if rpc.Headers.Values(routingImageHeader) != nil {

@@ -139,18 +139,42 @@ func (v *adapter) Configure(_ core.Settings, raw map[string]string) {
 // ---- 模型 ----
 
 func (v *adapter) StaticModels(ctx context.Context) ([]pluginapi.ModelInfo, error) {
+	return v.probeCatalog(ctx, false)
+}
+
+func (v *adapter) probeCatalog(ctx context.Context, force bool) ([]pluginapi.ModelInfo, error) {
+	var fileID string
 	// 借一个可用凭证探测上游目录（Catalog.StaticModels 只在有凭证时调用本方法）。
 	cred, okCred := core.ProbeNativeCredential(v.Env, v.ID(), func(c *core.Credential) (*Credential, bool) {
 		native, okNative := c.Native.(*Credential)
+		fileID = c.FileIDValue()
 		return native, okNative
 	})
 	if !okCred || cred == nil {
 		return nil, fmt.Errorf("trae: 无可用凭证，无法拉取模型目录")
 	}
-	models, errModels := v.catalog.fetchModels(ctx, cred, v.profile())
+	profile := v.profile()
+	if force {
+		v.catalog.invalidate(cred, profile)
+	}
+	models, errModels := v.catalog.fetchModels(ctx, cred, profile)
 	if errModels != nil {
 		return nil, errModels
 	}
+	core.ReportCatalogRates(ctx, fileID, "account", models, func(model Model) string { return model.ID }, func(model Model) string { return model.catalogRate })
+	return v.modelsToPluginAPI(models), nil
+}
+
+func (v *adapter) CatalogModelsForAuth(ctx context.Context, cred *core.Credential) ([]pluginapi.ModelInfo, error) {
+	native, err := v.Native(cred)
+	if err != nil {
+		return nil, err
+	}
+	models, err := v.catalog.fetchModels(ctx, native, v.profile())
+	if err != nil {
+		return nil, err
+	}
+	core.ReportCatalogRates(ctx, cred.FileIDValue(), "account", models, func(model Model) string { return model.ID }, func(model Model) string { return model.catalogRate })
 	return v.modelsToPluginAPI(models), nil
 }
 
@@ -159,15 +183,7 @@ func (v *adapter) StaticModels(ctx context.Context) ([]pluginapi.ModelInfo, erro
 // Trae 的目录缓存 TTL 是 10 分钟，活动模型下架后最多要等一个 TTL 才会从
 // 控制台消失；用户显式点「读取模型清单」时必须立刻打上游。
 func (v *adapter) RefreshModels(ctx context.Context) ([]pluginapi.ModelInfo, error) {
-	cred, okCred := core.ProbeNativeCredential(v.Env, v.ID(), func(c *core.Credential) (*Credential, bool) {
-		native, okNative := c.Native.(*Credential)
-		return native, okNative
-	})
-	if !okCred || cred == nil {
-		return nil, fmt.Errorf("trae: 无可用凭证，无法拉取模型目录")
-	}
-	v.catalog.invalidate(cred, v.profile())
-	return v.StaticModels(ctx)
+	return v.probeCatalog(ctx, true)
 }
 
 // modelsToPluginAPI 把上游模型条目转成宿主契约类型，顺带记下倍率表。

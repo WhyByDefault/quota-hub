@@ -233,6 +233,31 @@ Trae 上游即使以 HTTP 200 返回 SSE，流内业务码 `4011` 也会按限�
 
 运行 `./tests/e2e/routing_http.sh` 可在隔离容器中用合成凭证和 CPA v8.1.27 验证图片过滤、Trae 限流与混池切换。
 
+#### 纯免费池
+
+在 `plugins.configs.freetier` 配置 `free_pool_aliases`。默认是空列表。列出已有别名即可锁定其同名池，也可用 `别名=供应商实例:官方模型ID` 额外声明成员。一条目标可用于多个免费别名。一个池内同一供应商实例只允许一个目标，同渠道冲突的目标会被拒绝。
+
+```yaml
+free_pool_aliases:
+  - "my-existing-free-alias"
+  - "my-free-pool=workbuddyglobal:your-model-id"
+```
+
+插件只接纳上游目录明确提供的数值零，例如 `0`、`0x`、`0×` 和 `x0.00 credits`。标签如「免费」「低」、缺失字段和无效数值都无资格。十进制按原文判断，极小正数也属于非零。提供多档倍率时要求每个生效档均明确为零。按账号返回的目录只证明当次取证账号，按区域返回的目录在该供应商实例内适用。旧展示缓存只用于原有目录展示与旧路由排序。启动和供应商配置重载后须完成当次目录取证才放行。
+
+目录刷新发现非零或未知后立即撤销纯免费路由资格。刷新失败也撤销对应范围的已知免费证据。重新明确为零时自动恢复，且仍须满足账号启用、模型停用与排除、健康、图片和宿主选路规则。普通别名、直连 ID 和原目录缓存可以继续使用。宿主可能仍展示配置中的池名，以便恢复后立即可用。请求没有可用成员时返回 HTTP 503 `free_pool_empty`，动作 `check_free_pool`。若 CPA 在调用插件之前判定模型不存在，则沿用宿主的模型不可用错误。锁定池不会改选其他池或付费渠道。
+
+启用 `notify_alerts` 并配置 Webhook 或 SMTP 后，从零变为非零或未知会触发告警，包含供应商、模型、旧与新倍率、涉及别名及其中因计费变化失去最后一项合格证明的别名。同一变化由状态去重，明确恢复后再次发生的变化可再次告警。通知走现有后台重试和通道降级。计费观察与审计保存在 `state.json`，兼容旧文件。
+
+`GET /v0/management/plugins/freetier/models/free-pools` 只读本地快照，需要 CPA 管理鉴权，拒绝成员、匿名和原生代理 Key，返回 `Cache-Control: no-store`。
+
+| 字段 | 说明 |
+| --- | --- |
+| `schema_version` | 当前为 `1`。 |
+| `pools[]` | `alias`、计费与模型配置合格的 `members`、不合格的 `removed`。宿主和账号实时健康可另查 `/health` 和 `/models/availability`。 |
+| `members[]`、`removed[]` | `vendor_id`、官方 `model_id`、按账号观察时的派生 `account_id`、`rate`、UTC `changed_at`、`reason`。倍率为十进制文本，未知时为 `null`。原因包括 `rate_unverified`、`rate_unknown`、`rate_nonzero`、`disabled`、`alias_conflict`。 |
+| `audit[]` | 最近 100 项变更，最新在前。每项含 `vendor_id`、`model_id`、可选的 `account_id`、`previous_rate`、`rate`、UTC `at`、`reason`、`aliases`、`empty_aliases`。事件倍率未知以空字符串表示，恢复事件为 `rate_restored`。本地状态追加保留历史。 |
+
 #### 模型预设
 
 在控制台「模型 → 模型预设」选择档位，按需调整规则，点击 **重算并预览**。预览列出合并减少的条目数、新停用和恢复的条目、预计对外 ID 数和各条规则命中情况。确认应用后页面会请求 CPA 重载模型注册表。添加新渠道或刷新模型清单后，可用同一档位重新预览并确认应用。

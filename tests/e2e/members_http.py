@@ -599,6 +599,16 @@ def verify_upstream_errors(upstream):
 def verify_health_recheck(upstream, account_id):
     with running_host():
         key = management("健康诊断成员", "POST", 201, body={"display_name": "health-fixture"})["api_key"]
+        free_path = "/v0/management/plugins/freetier/models/free-pools"
+        for credential, extra in ((key, None), (ADMIN_KEY, {"X-Api-Key": key})):
+            denied, cache, _ = http_request("GET", free_path, credential, extra_headers=extra)
+            assert denied in (401, 403)
+            if credential == ADMIN_KEY:
+                assert cache == "no-store"
+            allowed, cache, raw = http_request("GET", free_path, ADMIN_KEY)
+            assert (allowed, cache) == (200, "no-store")
+            assert json.loads(raw) == {"schema_version": 1, "pools": [], "audit": []}
+
         for unauthorized in (None, key, NATIVE_KEY):
             assert http_request("GET", HEALTH_PATH, unauthorized)[0] == 401
             assert http_request("POST", HEALTH_PATH + "/recheck", unauthorized, {"account_id": account_id})[0] == 401

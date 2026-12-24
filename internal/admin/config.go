@@ -22,7 +22,8 @@ type PluginConfig struct {
 	// ExtraModels 是额外注册的模型名（不含 realm 前缀）。
 	ExtraModels []string
 	// DisabledModels 是配置声明的禁用模型（原始写法，展开由模型层完成）。
-	DisabledModels []string
+	DisabledModels  []string
+	FreePoolAliases []string
 	// CostPriorityRouting 优先调度同名池中的低倍率渠道。
 	CostPriorityRouting bool
 	// ImageAwareRouting 只把图片请求交给确认支持图片的渠道。
@@ -99,9 +100,10 @@ const (
 
 // listValuedConfigKeys 是「允许用 YAML 列表写法」的配置键。
 var listValuedConfigKeys = map[string]bool{
-	"enabled_realms":  true,
-	"extra_models":    true,
-	"disabled_models": true,
+	"enabled_realms":    true,
+	"extra_models":      true,
+	"disabled_models":   true,
+	"free_pool_aliases": true,
 }
 
 // Default 返回内置默认配置（不含供应商默认值）。
@@ -195,6 +197,20 @@ func applyConfigLine(cfg *PluginConfig, key, value string) error {
 		cfg.ExtraModels = SplitList(stripInlineList(value))
 	case "disabled_models":
 		cfg.DisabledModels = SplitList(stripInlineList(value))
+	case "free_pool_aliases":
+		cfg.FreePoolAliases = SplitList(stripInlineList(value))
+		for i, item := range cfg.FreePoolAliases {
+			item = strings.Trim(item, `"'`)
+			alias, target, explicit := strings.Cut(item, "=")
+			if alias == "" || strings.ContainsAny(alias, `"':=/()`) {
+				return fmt.Errorf("invalid free_pool_aliases name")
+			}
+			vendor, model, scoped := strings.Cut(target, ":")
+			if explicit && (!scoped || vendor == "" || model == "" || strings.ContainsAny(target, `"'=`)) {
+				return fmt.Errorf("free_pool_aliases targets must use vendor:model")
+			}
+			cfg.FreePoolAliases[i] = item
+		}
 	case "cost_priority_routing":
 		cfg.CostPriorityRouting = ParseBool(value, cfg.CostPriorityRouting)
 	case "image_aware_routing":

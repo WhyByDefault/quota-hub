@@ -158,13 +158,13 @@ func (v *adapter) defaultRegionForParse() Region {
 // 失败时返回错误而不是编造清单：注册一份写死的模型目录只会随上游过时，
 // 让客户端看到并不存在的模型。
 func (v *adapter) StaticModels(ctx context.Context) ([]pluginapi.ModelInfo, error) {
-	models, _, errModels := v.fetchModels(ctx)
+	models, fileID, errModels := v.fetchModels(ctx)
 	if errModels != nil {
 		return nil, errModels
 	}
 	// 清单完全以上游 model/list 为准：活动模型（如已结束的 HungerG）由上游
 	// 自己增删，插件不额外注入，避免过期模型长期留在目录里。
-	return v.modelsToPluginAPI(models), nil
+	return v.convertCatalogModels(ctx, fileID, models), nil
 }
 
 // RefreshModels 实现 core.ModelRefresher：Qoder 的清单本来就没有本地缓存，
@@ -174,23 +174,25 @@ func (v *adapter) RefreshModels(ctx context.Context) ([]pluginapi.ModelInfo, err
 }
 
 // fetchModels 借探测凭证拉取上游模型清单。
-func (v *adapter) fetchModels(ctx context.Context) ([]Model, *Bridge, error) {
+func (v *adapter) fetchModels(ctx context.Context) ([]Model, string, error) {
+	var fileID string
 	cred, okCred := core.ProbeNativeCredential(v.Env, v.ID(), func(c *core.Credential) (*Credential, bool) {
 		native, okNative := c.Native.(*Credential)
+		fileID = c.FileIDValue()
 		return native, okNative
 	})
 	if !okCred || cred == nil {
-		return nil, nil, fmt.Errorf("no credential available for model probe")
+		return nil, "", fmt.Errorf("no credential available for model probe")
 	}
 	b, errBridge := v.bridgeFor(ctx, cred)
 	if errBridge != nil {
-		return nil, nil, errBridge
+		return nil, "", errBridge
 	}
 	models, errModels := b.ListAvailableModels(ctx)
 	if errModels != nil {
-		return nil, b, errModels
+		return nil, "", errModels
 	}
-	return models, b, nil
+	return models, fileID, nil
 }
 
 // ModelsForAuth 返回该凭证可用的模型。
@@ -215,7 +217,7 @@ func (v *adapter) ModelsForAuth(ctx context.Context, cred *core.Credential) ([]p
 	if errModels != nil {
 		return nil, errModels
 	}
-	return v.modelsToPluginAPI(models), nil
+	return v.convertCatalogModels(ctx, cred.FileIDValue(), models), nil
 }
 
 // ---- 执行 ----
@@ -225,6 +227,9 @@ func (v *adapter) Execute(ctx context.Context, cred *core.Credential, req *core.
 	native, errNative := v.Native(cred)
 	if errNative != nil {
 		return nil, errNative
+	}
+	if core.IsFreePool(ctx) {
+		ctx = context.WithValue(ctx, freePoolFileKey{}, cred.FileIDValue())
 	}
 	b, errBridge := v.bridgeFor(ctx, native)
 	if errBridge != nil {
@@ -247,6 +252,9 @@ func (v *adapter) ExecuteStream(ctx context.Context, cred *core.Credential, req 
 	native, errNative := v.Native(cred)
 	if errNative != nil {
 		return errNative
+	}
+	if core.IsFreePool(ctx) {
+		ctx = context.WithValue(ctx, freePoolFileKey{}, cred.FileIDValue())
 	}
 	b, errBridge := v.bridgeFor(ctx, native)
 	if errBridge != nil {
@@ -461,7 +469,15 @@ func (v *adapter) bridgeCacheKey(cred *Credential) string {
 // 同时重建本实例的 slug → 上游 key 索引，出站时由 Bridge 精确还原成
 // Qoder 加密网关要求的 model_config.key / x-model-key。
 func (v *adapter) modelsToPluginAPI(models []Model) []pluginapi.ModelInfo {
+	return v.convertCatalogModels(context.Background(), "", models)
+}
+
+func (v *adapter) convertCatalogModels(ctx context.Context, fileID string, models []Model) []pluginapi.ModelInfo {
 	slugByKey := v.models.replace(models)
+	v.models.replaceFreeKeys(fileID, models, slugByKey)
+	core.ReportCatalogRates(ctx, fileID, "account", models,
+		func(model Model) string { return slugByKey[strings.TrimSpace(model.Key)] },
+		func(model Model) string { return model.catalogRate })
 	core.FillCredits(&v.credits, models,
 		func(model Model) string { return slugByKey[strings.TrimSpace(model.Key)] },
 		func(model Model) string {

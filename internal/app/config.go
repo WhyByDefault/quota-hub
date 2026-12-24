@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,13 @@ func (a *App) decodeConfig(raw []byte) (pluginConfig, error) {
 	if errDecode != nil {
 		return cfg, errDecode
 	}
+	for _, spec := range cfg.FreePoolAliases {
+		if _, target, explicit := strings.Cut(spec, "="); explicit {
+			if vendor, _ := a.models.VendorForAliasScope(target); vendor == "" {
+				return cfg, fmt.Errorf("free_pool_aliases requires a unique vendor instance")
+			}
+		}
+	}
 	cfg.DisabledModels = a.models.ExpandDisabledList(cfg.DisabledModels)
 	return cfg, nil
 }
@@ -64,6 +72,11 @@ func (a *App) ApplyConfig(cfg pluginConfig) error {
 		hostLogFile = logger.ResolveHostLogFile(cfg.StateDir)
 	}
 	logger.InitHostSink(cfg.LogToHost, hostLogFile, logger.LevelFromName(cfg.HostLogLevel))
+	current := a.Config()
+	if current.StateDir != cfg.StateDir || !maps.Equal(current.Raw, cfg.Raw) {
+		resume := a.models.PauseFreePoolEvidence()
+		defer resume()
+	}
 	a.store.Configure(cfg.StateDir)
 	// 模型快照落在同一个状态目录下：上游抖动时用它兜底，代替编译期写死的清单。
 	catalog.Configure(cfg.StateDir)
@@ -84,6 +97,7 @@ func (a *App) ApplyConfig(cfg pluginConfig) error {
 		EnabledRealms:    cfg.EnabledRealms,
 		ExtraModels:      cfg.ExtraModels,
 		DisabledModels:   cfg.DisabledModels,
+		FreePoolAliases:  cfg.FreePoolAliases,
 		ContextWindowFor: core.DefaultContextWindow,
 	})
 	a.models.RefreshFromState()

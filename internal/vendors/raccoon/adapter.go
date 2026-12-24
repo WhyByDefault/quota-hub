@@ -109,7 +109,7 @@ func (v *adapter) Match(fileName, provider string, raw map[string]any) bool {
 //
 // 探测需要一把有效凭证；借不到就返回错误（不编清单）。
 func (v *adapter) StaticModels(ctx context.Context) ([]pluginapi.ModelInfo, error) {
-	token := v.probeToken()
+	token, fileID := v.probeToken()
 	if token == "" {
 		return nil, fmt.Errorf("no raccoon credential available for model probe")
 	}
@@ -117,6 +117,7 @@ func (v *adapter) StaticModels(ctx context.Context) ([]pluginapi.ModelInfo, erro
 	if errModels != nil {
 		return nil, errModels
 	}
+	core.ReportCatalogRates(ctx, fileID, "account", models, func(model Model) string { return model.ID }, func(model Model) string { return model.catalogRate })
 	return v.modelsToPluginAPI(models), nil
 }
 
@@ -136,6 +137,7 @@ func (v *adapter) ModelsForAuth(ctx context.Context, cred *core.Credential) ([]p
 	if errModels != nil {
 		return nil, errModels
 	}
+	core.ReportCatalogRates(ctx, cred.FileIDValue(), "account", models, func(model Model) string { return model.ID }, func(model Model) string { return model.catalogRate })
 	return v.modelsToPluginAPI(models), nil
 }
 
@@ -488,15 +490,17 @@ func (v *adapter) resolvePointsBase() string { return BaseURL(v.pointsBase, Defa
 func (v *adapter) resolveOrigin() string     { return BaseURL(v.origin, DefaultOrigin) }
 
 // probeToken 借一个本供应商的可用凭证取 access token（供模型探测用）。
-func (v *adapter) probeToken() string {
+func (v *adapter) probeToken() (string, string) {
+	var fileID string
 	native, okNative := core.ProbeNativeCredential(v.Env, VendorID, func(cred *core.Credential) (*Credential, bool) {
 		value, okValue := cred.Native.(*Credential)
+		fileID = cred.FileIDValue()
 		return value, okValue
 	})
 	if !okNative || native == nil {
-		return ""
+		return "", ""
 	}
-	return native.AccessTokenValue()
+	return native.AccessTokenValue(), fileID
 }
 
 // AutoTaskCodeLoginGrant 是一键任务里「登录奖励」那一行的任务码。

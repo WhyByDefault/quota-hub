@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"freetier2api-plugin/internal/core"
 	"freetier2api-plugin/internal/hostbridge"
 	"freetier2api-plugin/internal/logger"
 )
@@ -37,7 +38,8 @@ type Model struct {
 	// Credits 是上游 consumption_rate 的计费倍率（原样文案，如 "0.94"）。
 	//
 	// empty 表示上游没有倍率（enable=false 或缺字段），控制台显示「—」。
-	Credits string `json:"credits,omitempty"`
+	Credits     string `json:"credits,omitempty"`
+	catalogRate string
 }
 
 // ResolvedModel 是一次对话请求使用的模型标识对。
@@ -79,6 +81,12 @@ func (c *catalogCache) resolve(ctx context.Context, model string, cfg Config, cr
 		return ResolvedModel{}, fmt.Errorf("trae 模型目录暂不可用，请稍后重试")
 	}
 	if resolved, okResolved := entry.models[strings.ToLower(requested)]; okResolved {
+		if core.IsFreePool(ctx) {
+			_, zero := core.ParseCatalogRate(entry.metadata[resolved.ConfigName].Credits)
+			if !zero || time.Since(entry.fetchedAt) >= catalogTTL {
+				return ResolvedModel{}, core.FreePoolModelError()
+			}
+		}
 		return resolved, nil
 	}
 	return ResolvedModel{}, fmt.Errorf("模型 %s 不在该账号的可用目录中", requested)
@@ -471,6 +479,9 @@ func (c *catalogCache) fetchModels(ctx context.Context, cred *Credential, cfg Co
 	}
 	out := make([]Model, 0, len(entry.metadata))
 	for _, model := range entry.metadata {
+		if time.Since(entry.fetchedAt) < catalogTTL {
+			model.catalogRate = model.Credits
+		}
 		out = append(out, model)
 	}
 	return out, nil

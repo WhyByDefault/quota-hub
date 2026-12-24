@@ -1,0 +1,110 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"regexp"
+	"strings"
+
+	"freetier2api-plugin/cpasdk/pluginapi"
+)
+
+// CatalogRates 随同本次目录返回原始计费证据。展示倍率、旧缓存及活动标签不能作证。
+type CatalogRates struct {
+	// FileID 为空时 Scope 必须为 "vendor" 才能用于任意账号。
+	FileID string
+	Scope  string
+	Rates  map[string]string
+}
+
+type catalogRatesKey struct{}
+
+func CollectCatalogRates(ctx context.Context) (context.Context, func() CatalogRates) {
+	var observed CatalogRates
+	return context.WithValue(ctx, catalogRatesKey{}, func(rates CatalogRates) { observed = rates }),
+		func() CatalogRates { return observed }
+}
+
+func ReportCatalogRates[T any](ctx context.Context, fileID, scope string, models []T, id, rate func(T) string) {
+	record, ok := ctx.Value(catalogRatesKey{}).(func(CatalogRates))
+	if !ok {
+		return
+	}
+	out := make(map[string]string, len(models))
+	for _, model := range models {
+		key := strings.ToLower(strings.TrimSpace(id(model)))
+		if key != "" {
+			out[key] = MergeCatalogRate(out, key, rate(model))
+		}
+	}
+	record(CatalogRates{FileID: fileID, Scope: scope, Rates: out})
+}
+
+// MergeCatalogRate 要求同一模型的多条有效来源均明确为零。
+func MergeCatalogRate(rates map[string]string, model, raw string) string {
+	next, zero := ParseCatalogRate(raw)
+	current, exists := rates[model]
+	if !exists || current == "0" {
+		return next
+	}
+	if zero || current != "" {
+		return current
+	}
+	return next
+}
+
+var decimalRate = regexp.MustCompile(`^\+?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
+
+// ParseCatalogRate 在原始十进制文本上判断零，避免浮点下溢变成免费。
+func ParseCatalogRate(raw string) (string, bool) {
+	value := strings.TrimSpace(strings.ToLower(raw))
+	value = strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(value, "credits"), "credit"))
+	if head, ok := strings.CutPrefix(value, "x"); ok {
+		value = strings.TrimSpace(head)
+	} else if strings.HasSuffix(value, "x") {
+		value = strings.TrimSpace(strings.TrimSuffix(value, "x"))
+	} else if strings.HasSuffix(value, "×") {
+		value = strings.TrimSpace(strings.TrimSuffix(value, "×"))
+	}
+	if len(value) > 96 || !decimalRate.MatchString(value) {
+		return "", false
+	}
+	base, _, _ := strings.Cut(value, "e")
+	if strings.Trim(base, "0.+") == "" {
+		return "0", true
+	}
+	return value, false
+}
+
+// CatalogRateText 只保留上游字符串和数值的原始表示。
+func CatalogRateText(raw json.RawMessage) string {
+	var label string
+	if json.Unmarshal(raw, &label) == nil {
+		return strings.TrimSpace(label)
+	}
+	var number json.Number
+	if json.Unmarshal(raw, &number) == nil {
+		return number.String()
+	}
+	return ""
+}
+
+type freePoolRequestKey struct{}
+
+func FreePoolModelError() *PluginError {
+	return RetryablePluginError("free_pool_empty", "No eligible zero-rate channel for this free pool.", 503)
+}
+
+func WithFreePool(ctx context.Context) context.Context {
+	return context.WithValue(ctx, freePoolRequestKey{}, true)
+}
+
+func IsFreePool(ctx context.Context) bool {
+	locked, _ := ctx.Value(freePoolRequestKey{}).(bool)
+	return locked
+}
+
+// CatalogModelsProvider 为依赖共享注册清单的供应商提供实际账号证据。
+type CatalogModelsProvider interface {
+	CatalogModelsForAuth(context.Context, *Credential) ([]pluginapi.ModelInfo, error)
+}

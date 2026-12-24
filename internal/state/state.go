@@ -144,6 +144,8 @@ type State struct {
 	NotifySent         map[string]string            `json:"notify_sent,omitempty"`
 	ChannelHealth      map[string]ChannelHealth     `json:"channel_health,omitempty"`
 	ModelAvailability  map[string]ModelAvailability `json:"model_availability,omitempty"`
+	FreePoolRates      map[string]FreePoolRate      `json:"free_pool_rates,omitempty"`
+	FreePoolAudit      []FreePoolChange             `json:"free_pool_audit,omitempty"`
 	HealthAliasOutages map[string]bool              `json:"health_alias_outages,omitempty"`
 	// TaskSchedules 是按任务族保存的整点小时列表（0-23）。
 	// 与 TaskScheduleMinutes 并存：整点是存量语义，分钟是精确排程。两者同时
@@ -354,6 +356,8 @@ func clone(state *State) State {
 	out := *state
 	out.ChannelHealth = cloneHealthRecords(state.ChannelHealth)
 	out.ModelAvailability = cloneModelAvailability(state.ModelAvailability)
+	out.FreePoolRates = maps.Clone(state.FreePoolRates)
+	out.FreePoolAudit = cloneFreePoolAudit(state.FreePoolAudit)
 	out.HealthAliasOutages = maps.Clone(state.HealthAliasOutages)
 	out.Models = append([]core.CachedModel(nil), state.Models...)
 	out.TaskSchedules = make(map[string][]int, len(state.TaskSchedules))
