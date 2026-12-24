@@ -20,7 +20,9 @@ type stubDeps struct {
 	registry *core.Registry
 	manager  *Catalog
 	// cfg 是桩配置；StateDir 默认落在 t.TempDir()，避免测试往真实 home 写凭证。
-	cfg PluginConfig
+	cfg                 PluginConfig
+	members             *state.MemberStore
+	memberAuthSupported bool
 
 	callbackResult *core.CallbackSubmitResult
 	callbackErr    error
@@ -44,7 +46,8 @@ func (s stubDeps) State() state.State { return s.store.Snapshot() }
 func (s stubDeps) MutateState(fn func(*state.State)) {
 	s.store.Mutate(fn)
 }
-func (s stubDeps) Model() *Catalog { return s.manager }
+func (s stubDeps) Model() *Catalog                     { return s.manager }
+func (s stubDeps) Members() (*state.MemberStore, bool) { return s.members, s.memberAuthSupported }
 func (s stubDeps) ResolveCredential(context.Context, string, []byte, string, map[string]string) (*core.Credential, core.Vendor, error) {
 	return nil, nil, context.Canceled
 }

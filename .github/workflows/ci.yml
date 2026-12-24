@@ -1,6 +1,6 @@
 name: CI
 
-# main 分支提交与 PR 仅运行轻量测试门禁（ubuntu 单机环境，1~2 分钟）；
+# main 分支提交与 PR 运行本地测试和隔离的 CPA 宿主回归；
 # 打 v* tag（或手动 workflow_dispatch）时额外触发 3 个目标平台的编译，并在 tag 时发布 Release。
 on:
   push:
@@ -60,6 +60,14 @@ jobs:
 
       - name: 校验 c-shared 编译
         run: go build -buildmode=c-shared -o /dev/null .
+
+      - name: 准备成员宿主回归镜像
+        run: |
+          docker pull eceasy/cli-proxy-api:v8.1.27
+          docker pull golang:1.26.10
+
+      - name: 成员宿主离线回归
+        run: ./tests/e2e/members_http.sh
 
   build:
     name: 构建 ${{ matrix.goos }}/${{ matrix.goarch }}

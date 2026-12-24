@@ -27,6 +27,8 @@ type PluginConfig struct {
 	CostPriorityRouting bool
 	// ImageAwareRouting 只把图片请求交给确认支持图片的渠道。
 	ImageAwareRouting bool
+	// MembersEnabled 由部署者显式开启托管成员凭证。
+	MembersEnabled bool
 	// StateDir 是插件状态目录（机器盐、模型缓存、任务记录、日志）。
 	StateDir string
 	// LogLevel 控制插件日志：debug / info / error。
@@ -190,6 +192,8 @@ func applyConfigLine(cfg *PluginConfig, key, value string) error {
 		cfg.CostPriorityRouting = ParseBool(value, cfg.CostPriorityRouting)
 	case "image_aware_routing":
 		cfg.ImageAwareRouting = ParseBool(value, cfg.ImageAwareRouting)
+	case "members_enabled":
+		cfg.MembersEnabled = ParseBool(value, cfg.MembersEnabled)
 	case "state_dir":
 		if trimmed := strings.TrimSpace(value); trimmed != "" {
 			cfg.StateDir = trimmed

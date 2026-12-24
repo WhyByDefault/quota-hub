@@ -4,7 +4,7 @@
 // 渲染动态数据统一走 textContent，避免把上游内容当成 HTML 注入。
 //
 // 页面按「结构段」拆在 page/ 目录下的多个片段里（00-head / 10-body /
-// 20-core / 30-accounts / 40-quota / 50-models / 60-views / 70-login /
+// 20-core / 30-accounts / 40-quota / 50-models / 60-views / 65-members / 70-login /
 // 80-columns），启动时按文件名升序拼成一份再注入 base path。
 //
 // 拆片的理由是维护成本：单个三千多行的 HTML 文件里改一处 UI，diff 与

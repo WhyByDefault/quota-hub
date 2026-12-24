@@ -121,6 +121,31 @@
     </div>
   </section>
 
+  <section id="view-members">
+    <div class="card">
+      <details id="memberPanel">
+        <summary>成员管理</summary>
+        <form id="memberInvite" class="row">
+          <label for="memberName">成员显示名</label>
+          <input id="memberName" class="grow" type="text" placeholder="例如：研发值班" autocomplete="off" maxlength="160" required disabled>
+          <button type="submit" class="act primary" id="memberInviteButton" disabled>邀请成员</button>
+          <button type="button" class="act" id="memberRefresh">刷新成员</button>
+        </form>
+        <p id="memberStatus" role="status"></p>
+        <div id="memberSecret" hidden>
+          <p>访问凭证仅显示一次，请通过安全渠道交付。</p>
+          <div class="row">
+            <label for="memberKey">成员访问凭证</label>
+            <input id="memberKey" class="grow" type="text" autocomplete="off" readonly>
+            <button type="button" class="act" id="memberCopy">复制</button>
+            <button type="button" class="act" id="memberDismiss">关闭</button>
+          </div>
+        </div>
+        <div id="memberList"></div>
+      </details>
+    </div>
+  </section>
+
   <section>
     <div class="card">
       <h2>模型 <span class="muted" id="modelCount"></span></h2>

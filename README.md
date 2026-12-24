@@ -278,6 +278,28 @@ Doctor 检查凭证解析、缺失和权限、Token 临期与已过期、混池�
 - **失败隔离与降级**：通知在后台发送，失败只记日志并自动重试；同时配置 Webhook 与 SMTP 时任一通道成功即视为送达，全部失败不影响签到 / 任务主流程，并回滚对应去重标记，使窗口内可重发（日报当天可重发）。控制台 SMTP 密码留空表示保持已保存密码，需清空时勾选「清除已保存密码」。
 - **未配置不外发**：未填写任何通道地址时不产生任何外发请求，行为与之前一致。
 
+### 7. 成员邀请与访问撤销
+
+在 CPA v8.1.27 或兼容版本中，将 `plugins.configs.freetier.members_enabled` 设为 `true`，并重启 CPA。保留至少一枚独立的 CPA 原生代理 Key（`access.api-keys`），使插件停用或卸载时 CPA 仍要求代理鉴权。如果启用了可选的 AI Studio WebSocket 入口，请同时开启宿主的 `oauth.providers.aistudio.ws-auth`，避免未鉴权的 WebSocket 入口。继续使用单独的 CPA 管理密钥访问控制台里的「成员管理」。
+
+- 邀请时填写唯一显示名，首尾空白与大小写差异视为同一成员。每个实例最多保留 200 条成员记录，包含已撤销成员。
+- 新密钥仅在邀请或重新签发成功时显示一次。通过安全渠道交付，客户端可用 `Authorization: Bearer <成员凭证>`、`X-Api-Key` 或 `X-Goog-Api-Key` 调用 CPA 鉴权保护的模型接口。成员凭证由插件管理，请勿写入 `access.api-keys` 或 URL。
+- 禁用会拒绝后续请求，可恢复访问。撤销为终态。重新签发立即作废旧凭证，成员 ID 与 CPA `CallerScope` 保持一致。CPA 在代理鉴权阶段拒绝失效凭证，插件在支持拦截的入口还会复查已鉴权请求的成员状态。通过适用检查的在途请求可继续完成。
+- 成员身份、状态及凭证摘要保存在 `<state_dir>/members.json`。请保留当前状态目录。恢复旧快照可能恢复当时有效的访问状态。
+
+以下端点使用 CPA 管理鉴权，均返回 JSON 和 `Cache-Control: no-store`。路径前缀为 `/v0/management/plugins/freetier`。
+
+| 方法和路径 | 请求与返回 |
+| --- | --- |
+| `GET /members` | 返回 `members` 数组，包含 `id`、`display_name`、`status` |
+| `POST /members` | 发送 `{"display_name":"研发值班"}`，返回 201、`member` 和一次性的 `api_key` |
+| `POST /members/status` | 发送 `id` 和 `status`（`active`、`disabled` 或 `revoked`），返回更新后的 `member` |
+| `POST /members/rotate` | 发送 `id`，返回 `member` 和一次性的 `api_key` |
+
+无成员时返回 `{"members":[]}`。重复邀请或操作已撤销成员返回 409，找不到成员返回 404。状态文件不可用时，成员管理和成员鉴权拒绝继续。
+
+本地 Docker 已缓存 `eceasy/cli-proxy-api:v8.1.27` 与 `golang:1.26.10` 后，可运行 `./tests/e2e/members_http.sh` 验证管理鉴权、轮换、撤销及重启。CI 在隔离测试前准备镜像。测试不映射端口，上游为容器内的回环服务。
+
 ## 配置说明
 
 在宿主 `config.yaml` 的 `plugins.configs.freetier` 下可配置以下常用项（大多数运行期设置可直接在控制台页面调整并即时生效）：
@@ -293,6 +315,7 @@ Doctor 检查凭证解析、缺失和权限、Token 临期与已过期、混池�
 | `disabled_models` | string / list | 空 | 禁用模型列表（支持 `vendor:model` 或裸名，与控制台勾选合并） |
 | `cost_priority_routing` | bool | `true` | 同名池优先使用免费及低倍率渠道 |
 | `image_aware_routing` | bool | `true` | 图片请求仅使用明确支持图片的渠道 |
+| `members_enabled` | bool | `false` | 注册成员认证提供者并启用成员管理（CPA v8.1.27 或兼容版本） |
 | `extra_models` | string | 空 | 额外补充注册的模型名（逗号分隔） |
 | `state_dir` | string | `~/.freetier-plugin` | 状态与缓存目录（显式配置优先；未配置时依次回退至环境变量 `FREETIER2API_PLUGIN_HOME`、`~/.cli-proxy-api/freetier`（若存在 `~/.cli-proxy-api`）、`~/.freetier-plugin`，用户主目录不可用时回退至系统临时目录下的 `.freetier-plugin`） |
 | `log_level` | string | `info` | 日志级别：`debug` / `info` / `error` |

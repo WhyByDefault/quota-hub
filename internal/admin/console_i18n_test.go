@@ -49,11 +49,44 @@ func TestConsolePageTranslationCoversUsage(t *testing.T) {
 		strings.Join(keys, "\n  "))
 }
 
+func TestConsoleMemberControlsHaveEnglishLabels(t *testing.T) {
+	page := Page("/plugins/freetier")
+	translations := consoleTranslationBody(t, page)
+	for id, english := range map[string]string{
+		"memberInviteButton": "Invite member",
+		"memberRefresh":      "Refresh members",
+		"memberCopy":         "Copy",
+		"memberDismiss":      "Close",
+	} {
+		button := regexp.MustCompile(`<button\b[^>]*\bid="` + id + `"[^>]*>([^<]+)</button>`)
+		match := button.FindStringSubmatch(page)
+		if len(match) != 2 {
+			t.Errorf("未找到成员控件 %s 的静态文案", id)
+			continue
+		}
+		label := strings.TrimSpace(match[1])
+		entry := regexp.MustCompile(`"` + regexp.QuoteMeta(label) + `"\s*:\s*"` + regexp.QuoteMeta(english) + `"`)
+		if !entry.MatchString(translations) {
+			t.Errorf("成员控件 %s 缺少英语翻译 %q", id, english)
+		}
+	}
+}
+
 // consoleTranslationKeys 从页面里抠出 translations 对象的键集合。
 //
 // 页面是拼装出来的 JS，不是 JSON：键值对里既有中文全角标点也有转义引号，
 // 所以只取对象字面量那一段，再用「字符串后面跟冒号」的形式认键。
 func consoleTranslationKeys(t *testing.T, page string) map[string]struct{} {
+	t.Helper()
+	body := consoleTranslationBody(t, page)
+	keys := map[string]struct{}{}
+	for _, match := range regexp.MustCompile(`"((?:[^"\\]|\\.)*)"\s*:`).FindAllStringSubmatch(body, -1) {
+		keys[unquoteJSString(match[1])] = struct{}{}
+	}
+	return keys
+}
+
+func consoleTranslationBody(t *testing.T, page string) string {
 	t.Helper()
 	const marker = "var translations = {"
 	start := strings.Index(page, marker)
@@ -64,13 +97,7 @@ func consoleTranslationKeys(t *testing.T, page string) map[string]struct{} {
 	if end < 0 {
 		t.Fatal("translations 对象没有按预期收尾")
 	}
-	body := page[start : start+end]
-
-	keys := map[string]struct{}{}
-	for _, match := range regexp.MustCompile(`"((?:[^"\\]|\\.)*)"\s*:`).FindAllStringSubmatch(body, -1) {
-		keys[unquoteJSString(match[1])] = struct{}{}
-	}
-	return keys
+	return page[start : start+end]
 }
 
 // unquoteJSString 只处理扫描时会遇到的两种转义：\" 和 \\。

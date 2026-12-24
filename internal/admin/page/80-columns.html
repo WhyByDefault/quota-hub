@@ -255,6 +255,7 @@
   // api() 的闸门挡下，因此一次打开最多造成 1 次失败。
   // 供应商表仍排第一：账号表与模型表的展示名都依赖它。
   function startConsole() {
+    if (memberPanel.open) loadMembers();
     // probeManagementAuth 已经把供应商表装好了，这里不再重复请求。
     var vendors = vendorsLoaded ? Promise.resolve(true) : loadVendors();
     vendors.then(function () {

@@ -52,6 +52,8 @@ plugins:
       enabled_realms: "cn,global"
       cost_priority_routing: true
       image_aware_routing: true
+      # 成员认证需 CPA v8.1.27。成员凭证由插件管理，请保留上面的独立 CPA API Key。
+      members_enabled: false
       state_dir: "/data/freetier"
       log_level: "info"
       log_to_host: true

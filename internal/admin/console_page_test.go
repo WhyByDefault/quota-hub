@@ -19,8 +19,8 @@ func TestPageAssemblesAllFragments(t *testing.T) {
 		t.Fatalf("glob 页面片段：%v", errGlob)
 	}
 	// 片段数量变化必须是有意的：新增功能区要同时更新这里。
-	if len(names) != 9 {
-		t.Fatalf("页面片段数量为 %d，期望 9（新增/删除片段请同步更新本断言）", len(names))
+	if len(names) != 10 {
+		t.Fatalf("页面片段数量为 %d，期望 10（新增/删除片段请同步更新本断言）", len(names))
 	}
 	page := Page("/plugins/freetier")
 	previous := -1

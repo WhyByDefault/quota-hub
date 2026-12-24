@@ -41,11 +41,14 @@ type registration struct {
 }
 
 type registrationCapabilities struct {
-	ResponseBeforeTranslator        bool `json:"response_before_translator"`
-	Scheduler                       bool `json:"scheduler"`
-	SchedulerAcrossPriorities       bool `json:"scheduler_across_priorities"`
-	RequestInterceptor              bool `json:"request_interceptor"`
-	RequestInterceptorOmitBodyAfter bool `json:"request_interceptor_omit_body_after"`
+	ResponseBeforeTranslator         bool `json:"response_before_translator"`
+	Scheduler                        bool `json:"scheduler"`
+	SchedulerAcrossPriorities        bool `json:"scheduler_across_priorities"`
+	RequestInterceptor               bool `json:"request_interceptor"`
+	RequestInterceptorOmitBodyBefore bool `json:"request_interceptor_omit_body_before,omitempty"`
+	RequestInterceptorOmitBodyAfter  bool `json:"request_interceptor_omit_body_after"`
+	FrontendAuthProvider             bool `json:"frontend_auth_provider,omitempty"`
+	FrontendAuthProviderOmitBody     bool `json:"frontend_auth_provider_omit_body,omitempty"`
 
 	ModelProvider      bool   `json:"model_provider"`
 	AuthProvider       bool   `json:"auth_provider"`
@@ -71,6 +74,11 @@ func (a *App) HandleMethod(method string, request []byte) ([]byte, error) {
 	case pluginabi.MethodPluginQuiesce:
 		a.StopBackgroundWork()
 		return core.OKEnvelope(struct{}{})
+
+	case pluginabi.MethodFrontendAuthIdentifier:
+		return core.OKEnvelope(identifierResponse{Identifier: "members"})
+	case pluginabi.MethodFrontendAuthAuthenticate:
+		return a.handleMemberAuthenticate(request)
 
 	case pluginabi.MethodModelRegister:
 		return a.handleModelRegister(request)
@@ -238,8 +246,10 @@ func configYAMLFrom(raw []byte) []byte {
 // Registration 构造注册响应。
 func (a *App) Registration() registration {
 	cfg := a.Config()
+	hostSchema := a.hostSchema.Load()
+	members := cfg.MembersEnabled && supportsMemberAuth(hostSchema)
 	return registration{
-		SchemaVersion: negotiatedSchemaVersion(a.hostSchema.Load()),
+		SchemaVersion: negotiatedSchemaVersion(hostSchema),
 		Metadata: pluginapi.Metadata{
 			Name:             pluginDisplayName,
 			Version:          a.version,
@@ -247,11 +257,14 @@ func (a *App) Registration() registration {
 			GitHubRepository: pluginRepository,
 		},
 		Capabilities: registrationCapabilities{
-			ResponseBeforeTranslator:        true,
-			Scheduler:                       cfg.CostPriorityRouting || cfg.ImageAwareRouting,
-			SchedulerAcrossPriorities:       cfg.CostPriorityRouting || cfg.ImageAwareRouting,
-			RequestInterceptor:              cfg.ImageAwareRouting,
-			RequestInterceptorOmitBodyAfter: cfg.ImageAwareRouting,
+			ResponseBeforeTranslator:         true,
+			Scheduler:                        cfg.CostPriorityRouting || cfg.ImageAwareRouting,
+			SchedulerAcrossPriorities:        cfg.CostPriorityRouting || cfg.ImageAwareRouting,
+			RequestInterceptor:               cfg.ImageAwareRouting || members,
+			RequestInterceptorOmitBodyBefore: members && !cfg.ImageAwareRouting,
+			RequestInterceptorOmitBodyAfter:  cfg.ImageAwareRouting || members,
+			FrontendAuthProvider:             members,
+			FrontendAuthProviderOmitBody:     members,
 
 			ModelProvider: true,
 			AuthProvider:  true,

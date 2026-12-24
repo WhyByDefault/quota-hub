@@ -170,6 +170,28 @@ The plugin can push a daily check-in report after each automated check-in run an
 - **Failure isolation**: notifications are sent in the background; failures are logged and retried automatically. When both Webhook and SMTP are configured, delivery through either channel succeeds; total failure never affects check-in or task flows and rolls back the dedupe mark so the alert can be resent within its window (and the daily report can be resent the same day). Leaving the SMTP password blank in the console keeps the saved password; tick "Clear saved password" to remove it.
 - **No outbound requests when unconfigured**: leaving channel URLs/hosts empty makes no external requests and keeps the previous behavior.
 
+### 7. Member Invitations and Access Revocation
+
+On CPA v8.1.27 or a compatible version, set `plugins.configs.freetier.members_enabled` to `true` and restart CPA. Keep at least one independent native proxy key in `access.api-keys` so CPA still requires proxy authentication when the plugin is disabled or unloaded. If the optional AI Studio WebSocket endpoint is enabled, also turn on CPA's `oauth.providers.aistudio.ws-auth`. Use the separate CPA management key to open **Members** in the console.
+
+- Invite members by unique display name. Leading and trailing whitespace and case differences are ignored. Each instance keeps up to 200 records, including revoked members.
+- The key is shown once when issued. Share it through a secure channel. Use `Authorization: Bearer <member key>`, `X-Api-Key`, or `X-Goog-Api-Key` on CPA's authenticated model routes. Keep member keys out of `access.api-keys` and URLs.
+- Disabling blocks new requests and can be reversed. Revocation is permanent. Reissuing invalidates the old key immediately and preserves the member ID and CPA `CallerScope`. CPA rejects inactive keys before routing, and the plugin rechecks member status on routes that support interception. In-flight requests that passed the applicable checks can finish.
+- Member identities, statuses and key digests live in `<state_dir>/members.json`. Keep the current state directory. Restoring an older snapshot may restore its access decisions.
+
+The following routes require CPA management authentication and return JSON with `Cache-Control: no-store`. The prefix is `/v0/management/plugins/freetier`.
+
+| Method and path | Request and result |
+| --- | --- |
+| `GET /members` | Returns a `members` array with `id`, `display_name` and `status` |
+| `POST /members` | Send `{"display_name":"Engineering on-call"}` and receive 201, `member` and the one-time `api_key` |
+| `POST /members/status` | Send `id` and `status` (`active`, `disabled` or `revoked`) and receive the updated `member` |
+| `POST /members/rotate` | Send `id` and receive `member` and the one-time `api_key` |
+
+An empty list returns `{"members":[]}`. A duplicate invitation or action on a revoked member returns 409. A missing member returns 404. Member management and member authentication fail when the state file is unavailable.
+
+With `eceasy/cli-proxy-api:v8.1.27` and `golang:1.26.10` cached locally, run `./tests/e2e/members_http.sh` to check management authentication, key rotation, revocation and restart. CI prepares the images before running the isolated test. The test publishes no ports and uses a loopback upstream inside the container.
+
 ## Configuration
 
 The following common settings can be configured under `plugins.configs.freetier` in the host `config.yaml` (most runtime settings can be adjusted directly on the console page and take effect immediately):
@@ -185,6 +207,7 @@ The following common settings can be configured under `plugins.configs.freetier`
 | `disabled_models` | string / list | empty | Disabled model list (`vendor:model` or bare name, merged with console checkboxes) |
 | `cost_priority_routing` | bool | `true` | In a shared model pool, prefer known free channels, then unknown rates, then known positive rates in ascending order. CLIProxyAPI balances channels within a tier and controls retries. |
 | `image_aware_routing` | bool | `true` | For image requests, require declared image support on freetier channels. A freetier pool with no available image channel returns HTTP 400 (`image_input_unsupported`). |
+| `members_enabled` | bool | `false` | Registers the member auth provider and enables member management (CPA v8.1.27 or compatible). |
 | `extra_models` | string | empty | Additional model names to register (comma-separated) |
 | `state_dir` | string | `~/.freetier-plugin` | State and cache directory (explicit configuration wins; when unset, falls back in order to env `FREETIER2API_PLUGIN_HOME`, `~/.cli-proxy-api/freetier` (if `~/.cli-proxy-api` exists), and `~/.freetier-plugin`; if the user home directory is unavailable, falls back to `.freetier-plugin` under the system temp directory) |
 | `log_level` | string | `info` | Log level: `debug` / `info` / `error` |

@@ -140,13 +140,24 @@ func routingCost(credits string) float64 {
 // 先清除同名来路头，避免客户端注入标记。选中凭证后由后置拦截器移除。
 func (a *App) handleRoutingBeforeAuth(request []byte) ([]byte, error) {
 	var rpc struct {
-		Body    []byte
-		Headers http.Header
+		Body        []byte
+		Headers     http.Header
+		CallerScope string
 	}
 	if errDecode := decodeRequest(request, &rpc); errDecode != nil {
 		return nil, core.NewPluginError("invalid_request", "invalid routing request", http.StatusBadRequest)
 	}
 	var response pluginapi.RequestInterceptResponse
+	// 客户端鉴权结束到选择上游之间如发生撤销，仍可终止尚未进入执行阶段的请求。
+	if rpc.CallerScope != "" && a.Config().MembersEnabled {
+		if member, found := a.members.ResolveCallerScope(rpc.CallerScope); found && member.Status != core.MemberActive {
+			response.Terminate = true
+			response.StatusCode = http.StatusForbidden
+			response.ResponseHeaders = http.Header{"Content-Type": {jsonContentType}}
+			response.ResponseBody = []byte(`{"error":{"type":"permission_error","message":"Member access is disabled or revoked"}}`)
+			return core.OKEnvelope(response)
+		}
+	}
 	if rpc.Headers.Values(routingImageHeader) != nil {
 		response.ClearHeaders = []string{routingImageHeader}
 	}
