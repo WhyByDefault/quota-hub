@@ -6,6 +6,7 @@ package trae
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -569,32 +570,73 @@ func TestChatStreamEmitsOpenAIChunks(t *testing.T) {
 	}
 }
 
-func TestChatSurfacesUpstreamErrorEvent(t *testing.T) {
+func TestChatClassifiesSSEBusinessErrors(t *testing.T) {
 	stubHost(t)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case EpModels:
-			_, _ = w.Write([]byte(catalogFixture))
-		case EpChat:
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = w.Write([]byte("event: error\ndata: {\"code\":4023,\"message\":\"the model is unknown\"}\n\n"))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-	cfg := testConfig(t, server.URL)
+	for _, tc := range []struct {
+		name, prefix, code string
+		kind               core.FailureKind
+		status             int
+		retryable          bool
+		chunks             int
+	}{
+		{"限流", "event: error\n", "4011", core.FailureKindRateLimit, http.StatusTooManyRequests, true, 0},
+		{"输出后的默认事件", "event: output\ndata: {\"response\":\"partial\",\"code\":4011}\n\n", "4011", core.FailureKindRateLimit, http.StatusTooManyRequests, true, 1},
+		{"凭证失效", "event: error\n", "4001", core.FailureKindCredential, http.StatusUnauthorized, false, 0},
+		{"套餐权益", "event: error\n", "1005", core.FailureKindHardCredit, http.StatusPaymentRequired, true, 0},
+		{"额度不足", "event: error\n", "4008", core.FailureKindQuota, http.StatusPaymentRequired, true, 0},
+		{"已有业务限流", "event: error\n", "429", core.FailureKindRateLimit, http.StatusTooManyRequests, true, 0},
+		{"繁忙", "event: error\n", "9074", core.FailureKindBusy, http.StatusServiceUnavailable, true, 0},
+		{"模型未知", "event: error\n", "4023", core.FailureKindClient, http.StatusBadRequest, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case EpModels:
+					_, _ = w.Write([]byte(catalogFixture))
+				case EpChat:
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprintf(w, "%sdata: {\"code\":%s,\"message\":\"private-fixture\"}\n\nevent: done\ndata: {}\n\n", tc.prefix, tc.code)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			req := ChatRequest{
+				Credential: testCredential(),
+				Profile:    testConfig(t, server.URL),
+				Body:       []byte(`{"model":"glm-5.2","messages":[{"role":"user","content":"hi"}]}`),
+			}
+			assertFailure := func(err error) {
+				t.Helper()
+				var failure *core.Failure
+				if !errors.As(err, &failure) || failure.Kind != tc.kind || failure.Code != tc.code || failure.Status != http.StatusOK ||
+					failure.HTTPStatus() != tc.status || failure.Retryable() != tc.retryable {
+					t.Fatalf("业务错误分类不符：%v", err)
+				}
+				if strings.Contains(failure.Error(), "private-fixture") {
+					t.Fatal("业务错误包含上游原文")
+				}
+			}
 
-	_, errChat := Chat(context.Background(), "", ChatRequest{
-		Credential: testCredential(),
-		Profile:    cfg,
-		Body:       []byte(`{"model":"glm-5.2","messages":[{"role":"user","content":"hi"}]}`),
-	})
-	if errChat == nil {
-		t.Fatal("上游 error 事件应报错")
-	}
-	if !strings.Contains(errChat.Error(), "4023") {
-		t.Errorf("错误信息未带上游码: %v", errChat)
+			body, errChat := Chat(context.Background(), "", req)
+			assertFailure(errChat)
+			if len(body) != 0 {
+				t.Fatal("聚合失败时不应返回部分正文")
+			}
+
+			chunks := 0
+			errStream := ChatStream(context.Background(), "", req, func(chunk []byte) error {
+				chunks++
+				if !strings.Contains(string(chunk), `"content":"partial"`) {
+					t.Fatalf("流式失败时收到意外分片：%s", chunk)
+				}
+				return nil
+			})
+			assertFailure(errStream)
+			if chunks != tc.chunks {
+				t.Fatalf("收到 %d 个分片，预期 %d 个", chunks, tc.chunks)
+			}
+		})
 	}
 }
 

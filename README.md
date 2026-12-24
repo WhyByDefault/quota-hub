@@ -150,7 +150,9 @@ curl http://localhost:8317/v1/messages \
 - **图片过滤**默认启用。图片请求只使用明确支持图片的本插件渠道。Responses 工具输出按 CPA 的规则识别直接返回的图片块和字符串化图片数组，普通业务记录的嵌套 `content` 按文本处理。Trae 国内版的该模型会被过滤。若本插件池里没有可用的图片渠道，返回 HTTP 400（Responses 的 `error.code` 和 Claude Messages 的 `error.type` 均为 `image_input_unsupported`）。添加到池里的其它宿主 provider 继续沿用各自的能力规则。
 - 可在宿主 `config.yaml` 的 `plugins.configs.freetier` 分别关闭两条规则。插件的 debug 日志记录每次实际尝试的渠道和倍率。
 
-运行 `./tests/e2e/routing_http.sh` 可在隔离容器中用合成凭证和 CPA v8.1.27 验证这两种协议的 HTTP 400 响应。
+Trae 上游即使以 HTTP 200 返回 SSE，流内业务码 `4011` 也会按限流交给 CPA 冷却该凭证。同一模型池有健康渠道时，CPA 可在首帧前改选渠道。首帧已送达时，当前流以限流错误结束，后续请求由宿主按冷却状态选路。排查记录见 [Issue #28](docs/issue-28-trae-4011.md)。
+
+运行 `./tests/e2e/routing_http.sh` 可在隔离容器中用合成凭证和 CPA v8.1.27 验证图片过滤、Trae 限流与混池切换。
 
 #### 模型预设
 
