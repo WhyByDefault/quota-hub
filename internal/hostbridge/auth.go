@@ -103,7 +103,7 @@ func AlignCredentialUID(storageJSON []byte, fileName string) []byte {
 // 兜底依据：这些凭证文件的文件名仍是 workbuddy-*.json（本插件的命名约定），
 // 按名字也属于本插件，因此一并收下——否则用户的合法账号会在页面上凭空消失。
 func ListAuths(ctx context.Context, callbackID string, registry *core.Registry) ([]core.HostAuth, error) {
-	raw, errCall := Call(callbackID, pluginabi.MethodHostAuthList, map[string]any{})
+	raw, errCall := CallCtx(WithCallbackID(ctx, callbackID), pluginabi.MethodHostAuthList, map[string]any{})
 	if errCall != nil {
 		return nil, fmt.Errorf("host.auth.list: %w", errCall)
 	}
@@ -362,7 +362,7 @@ func AuthJSONAndPath(ctx context.Context, callbackID, authIndex string) ([]byte,
 	if trimmed == "" {
 		return nil, "", false
 	}
-	raw, errCall := Call(callbackID, pluginabi.MethodHostAuthGet, pluginapi.HostAuthGetRequest{AuthIndex: trimmed})
+	raw, errCall := CallCtx(WithCallbackID(ctx, callbackID), pluginabi.MethodHostAuthGet, pluginapi.HostAuthGetRequest{AuthIndex: trimmed})
 	if errCall != nil {
 		logHostCallFailure(pluginabi.MethodHostAuthGet, errCall)
 		return nil, "", false

@@ -53,6 +53,19 @@ type transport struct {
 	stream bool
 }
 
+type httpAdmissionKey struct{}
+type cancelableHTTPKey struct{}
+
+// WithHTTPAdmission 在已取得桥接槽位时核对该请求是否仍可出站。
+func WithHTTPAdmission(ctx context.Context, admit func() error) context.Context {
+	return context.WithValue(ctx, httpAdmissionKey{}, admit)
+}
+
+// WithCancelableHTTP 让受截止时间限制的非流式请求可中断宿主实际 HTTP 操作。
+func WithCancelableHTTP(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cancelableHTTPKey{}, true)
+}
+
 // RoundTrip 实现 http.RoundTripper：把请求转成宿主 HTTP 桥调用。
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
@@ -74,7 +87,13 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if t.stream {
 		method = pluginabi.MethodHostHTTPDoStream
 	}
-	raw, errCall := CallCtx(ctx, method, payload)
+	var raw json.RawMessage
+	var errCall error
+	if ctx.Value(cancelableHTTPKey{}) == true {
+		raw, errCall = callCancelableHTTP(ctx, method, payload)
+	} else {
+		raw, errCall = CallCtx(ctx, method, payload)
+	}
 	if errCall != nil {
 		return nil, errCall
 	}
@@ -104,6 +123,41 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		streamID: rpc.StreamID,
 	}
 	return buildResponse(req, rpc.StatusCode, rpc.Headers, streamBody), nil
+}
+
+func callCancelableHTTP(ctx context.Context, method string, payload rpcHostHTTPRequest) (json.RawMessage, error) {
+	var operation struct {
+		ID string `json:"operation_id"`
+	}
+	raw, err := CallCtx(ctx, pluginabi.MethodHostHTTPOperationOpen, struct{}{})
+	if err != nil {
+		return nil, err
+	}
+	if json.Unmarshal(raw, &operation) != nil || operation.ID == "" {
+		return nil, errors.New("host HTTP operation unavailable")
+	}
+	payload.OperationID = operation.ID
+	// 取消必须能在普通回调槽位满时仍然派发。外层调用等待取消回调退出，
+	// 因此不会在卸载后继续访问宿主。
+	cancelDone := make(chan struct{})
+	cancelOperation := func() {
+		defer close(cancelDone)
+		if impl, err := current(); err == nil {
+			_, _ = impl(CallbackID(ctx), pluginabi.MethodHostHTTPCancel, operation)
+		}
+	}
+	stop := context.AfterFunc(ctx, cancelOperation)
+	result, err := CallCtx(ctx, method, payload)
+	if !stop() {
+		<-cancelDone
+	} else if err != nil {
+		// 已开操作但还未派发时，在正常失败路径也释放宿主记录。
+		cancelOperation()
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return result, err
 }
 
 func readRequestBody(req *http.Request) ([]byte, error) {
@@ -142,10 +196,11 @@ func buildResponse(req *http.Request, status int, header http.Header, body io.Re
 // 只填扁平字段（method/url/headers/body）：宿主对扁平与嵌套两种形态都接受，
 // 扁平形态更简单且不容易漏字段。
 type rpcHostHTTPRequest struct {
-	Method  string      `json:"method,omitempty"`
-	URL     string      `json:"url,omitempty"`
-	Headers http.Header `json:"headers,omitempty"`
-	Body    []byte      `json:"body,omitempty"`
+	OperationID string      `json:"operation_id,omitempty"`
+	Method      string      `json:"method,omitempty"`
+	URL         string      `json:"url,omitempty"`
+	Headers     http.Header `json:"headers,omitempty"`
+	Body        []byte      `json:"body,omitempty"`
 }
 
 // rpcHostHTTPResponse 是 host.http.do 的响应体。
@@ -339,7 +394,8 @@ func (b *streamBody) Close() error {
 	if strings.TrimSpace(b.streamID) == "" {
 		return nil
 	}
-	_, errCall := CallCtx(b.ctx, pluginabi.MethodHostHTTPStreamClose, rpcHostHTTPStreamCloseRequest{StreamID: b.streamID})
+	// 下游取消后仍需关闭宿主侧流。
+	_, errCall := Call(CallbackID(b.ctx), pluginabi.MethodHostHTTPStreamClose, rpcHostHTTPStreamCloseRequest{StreamID: b.streamID})
 	if errCall != nil {
 		errWrapped := fmt.Errorf("host http stream close: %w", errCall)
 		b.mu.Lock()

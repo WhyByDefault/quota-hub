@@ -29,7 +29,7 @@ export interface Snippet {
 export interface Verification { ok: true; latency_ms: number }
 
 const signedOut = ['invalid_key', 'session_expired', 'disabled', 'revoked', 'unavailable', 'forbidden'] as const
-const errors = [...signedOut, 'bad_request', 'load_failed', 'verify_failed', 'model_unavailable',
+const errors = [...signedOut, 'bad_request', 'load_failed', 'verify_failed', 'manual_verification', 'model_unavailable',
   'quota_exhausted', 'rate_limited', 'timeout'] as const satisfies readonly Message[]
 export type Failure = typeof errors[number]
 

@@ -96,10 +96,15 @@ func TestStreamBodyStopsAfterTooManyEmptyChunks(t *testing.T) {
 }
 
 func TestStreamBodyEmptyChunksHonorContextCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(WithCallbackID(t.Context(), "stream-callback"))
 	calls := 0
-	Configure(func(_, method string, _ any) (json.RawMessage, error) {
+	closed := false
+	Configure(func(callback, method string, _ any) (json.RawMessage, error) {
+		if callback != "stream-callback" {
+			t.Error("流回调作用域错误")
+		}
 		if method != "host.http.stream_read" {
+			closed = method == "host.http.stream_close"
 			return json.RawMessage(`{"done":true}`), nil
 		}
 		calls++
@@ -111,12 +116,12 @@ func TestStreamBodyEmptyChunksHonorContextCancellation(t *testing.T) {
 	t.Cleanup(func() { Configure(nil); cancel() })
 
 	body := &streamBody{ctx: ctx, streamID: "s1"}
-	_, errRead := body.readChunk()
+	_, errRead := body.Read(make([]byte, 1))
 	if !errors.Is(errRead, context.Canceled) {
 		t.Fatalf("readChunk error = %v, want context.Canceled", errRead)
 	}
-	if calls != 2 {
-		t.Fatalf("stream_read calls = %d, want 2", calls)
+	if calls != 2 || !closed {
+		t.Fatalf("取消后应结束宿主流，读取 %d 次，关闭=%t", calls, closed)
 	}
 }
 

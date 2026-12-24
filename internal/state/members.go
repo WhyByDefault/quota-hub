@@ -65,6 +65,8 @@ type MemberStore struct {
 	path     string
 	snapshot *memberSnapshot
 	sessions map[string]memberSession
+	// 旧目录的 scope 只用于拒绝仍在途的请求。
+	previousScopes map[string]struct{}
 }
 
 func (s *MemberStore) Configure(dir string) error {
@@ -73,6 +75,14 @@ func (s *MemberStore) Configure(dir string) error {
 	path := filepath.Join(dir, memberFile)
 	if s.path == path && s.snapshot != nil {
 		return nil
+	}
+	if s.snapshot != nil {
+		if s.previousScopes == nil {
+			s.previousScopes = make(map[string]struct{})
+		}
+		for scope := range s.snapshot.byScope {
+			s.previousScopes[scope] = struct{}{}
+		}
 	}
 	s.path = path
 	s.snapshot = nil
@@ -132,6 +142,23 @@ func (s *MemberStore) ResolveCallerScope(scope string) (core.Member, bool) {
 	}
 	member, found := s.snapshot.byScope[scope]
 	return member.Clone(), found
+}
+
+// ResolveProxyMember 在同一个快照中核对 CPA 的稳定身份和本次请求使用的 Key。
+// 第二个返回值标记成员 scope，即使凭证轮换或原目录已卸载也必须拒绝。
+func (s *MemberStore) ResolveProxyMember(scope, key string) (core.Member, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.snapshot != nil {
+		if member, found := s.snapshot.byScope[scope]; found {
+			if key != "" && s.snapshot.byKey[memberKeyDigest(key)].ID == member.ID {
+				return member.Clone(), true
+			}
+			return core.Member{}, true
+		}
+	}
+	_, known := s.previousScopes[scope]
+	return core.Member{}, known
 }
 
 func (s *MemberStore) Invite(name string, models core.MemberModels) (core.Member, string, error) {

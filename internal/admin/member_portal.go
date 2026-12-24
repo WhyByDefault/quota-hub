@@ -162,8 +162,15 @@ func (s *Service) handleConnection(req pluginapi.ManagementRequest, callbackID s
 	ctx, cancel := context.WithTimeout(req.RequestContext(), 20*time.Second)
 	defer cancel()
 	ctx = hostbridge.WithCallbackID(ctx, callbackID)
-	models, err := s.MemberModels(ctx, member)
+	verifyModel := ""
+	if action == "verify" {
+		verifyModel = model
+	}
+	models, verificationAuth, err := s.portalMemberModels(ctx, member, verifyModel)
 	if err != nil {
+		if action == "verify" && ctx.Err() != nil {
+			return connectionError(http.StatusGatewayTimeout, "timeout")
+		}
 		return connectionError(http.StatusServiceUnavailable, "load_failed")
 	}
 	// 查询期间可能刚被撤销或换 Key。导出或执行之前再次获取身份。
@@ -180,7 +187,16 @@ func (s *Service) handleConnection(req pluginapi.ManagementRequest, callbackID s
 		return connectionError(http.StatusForbidden, "model_unavailable")
 	}
 	if action == "verify" {
-		result := s.verifyMember(ctx, member, model)
+		if !member.Allows(model) {
+			return connectionError(http.StatusForbidden, "model_unavailable")
+		}
+		if verificationAuth == "" {
+			return connectionError(http.StatusUnprocessableEntity, "manual_verification")
+		}
+		result := s.verifyMember(ctx, member, model, verificationAuth, func() bool {
+			latest, err := store.Session(token, time.Now(), 0)
+			return err == nil && latest.ID == member.ID && latest.Allows(model)
+		})
 		latest, err := store.Session(token, time.Now(), 0)
 		if err != nil || latest.Status != core.MemberActive {
 			return connectionIdentityError(latest, err, false)

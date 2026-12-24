@@ -138,9 +138,10 @@ func buildMemberSnippet(client, selected, base, language string, models []Member
 			Content string `json:"content"`
 		}
 		data, _ := json.Marshal(struct {
-			Model    string    `json:"model"`
-			Messages []message `json:"messages"`
-		}{selected, []message{{"user", text("你好", "Hello")}}})
+			Model     string    `json:"model"`
+			Messages  []message `json:"messages"`
+			MaxTokens int       `json:"max_tokens"`
+		}{selected, []message{{"user", text("你好", "Hello")}}, 1})
 		snippet.Content = strings.Join([]string{
 			"curl -sS " + base + "/chat/completions",
 			"  -H \"Authorization: Bearer ${QUOTA_HUB_KEY:?" + text("请先设置成员密钥", "Set your member key first") + "}\"",

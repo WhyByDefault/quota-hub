@@ -268,7 +268,6 @@ func (a *App) Registration() registration {
 			RequestInterceptorOmitBodyBefore:     members && !cfg.ImageAwareRouting,
 			RequestInterceptorOmitBodyAfter:      cfg.ImageAwareRouting || members,
 			FrontendAuthProvider:                 members,
-			FrontendAuthProviderOmitBody:         members,
 			ResponseInterceptor:                  members,
 			ResponseInterceptorOmitRequestBodies: members,
 

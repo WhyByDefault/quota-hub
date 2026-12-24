@@ -18,6 +18,7 @@ import (
 
 	"freetier2api-plugin/cpasdk/pluginabi"
 	"freetier2api-plugin/cpasdk/pluginapi"
+	"freetier2api-plugin/internal/admin"
 	"freetier2api-plugin/internal/auth"
 	"freetier2api-plugin/internal/core"
 	"freetier2api-plugin/internal/hostbridge"
@@ -49,10 +50,13 @@ type rpcExecutorStreamResponse struct {
 
 // preparedExecution 汇集一次执行的同步校验结果。
 type preparedExecution struct {
-	rpc        executorRPCRequest
-	vendor     core.Vendor
-	credential *core.Credential
-	model      string
+	rpc          executorRPCRequest
+	vendor       core.Vendor
+	credential   *core.Credential
+	model        string
+	ctx          context.Context
+	admit        func() error
+	verification *admin.MemberVerification
 	// modelAliased 报告请求命中了别名：出站前需要把请求体里的模型名一并还原。
 	modelAliased bool
 	alias        string
@@ -81,11 +85,22 @@ func (a *App) handleExecutorExecute(request []byte) ([]byte, error) {
 	if errPrepare != nil {
 		return nil, errPrepare
 	}
-	ctx, cancel := context.WithTimeout(
-		hostbridge.WithCallbackID(context.Background(), prepared.rpc.HostCallbackID), executorRPCTimeout)
+	ctx, cancel := context.WithTimeout(prepared.ctx, executorRPCTimeout)
 	defer cancel()
 
+	if prepared.admit != nil {
+		if err := prepared.admit(); err != nil {
+			return nil, err
+		}
+		ctx = hostbridge.WithHTTPAdmission(ctx, prepared.admit)
+	}
+	if prepared.verification != nil {
+		ctx = hostbridge.WithCancelableHTTP(ctx)
+	}
 	response, errExecute := prepared.vendor.Execute(ctx, prepared.credential, prepared.executeRequest())
+	if prepared.verification != nil && ctx.Err() != nil {
+		return nil, memberVerificationTimeout()
+	}
 	a.admin.RecordAliasExecution(prepared.alias, prepared.vendor.ID(), errExecute)
 	if errExecute != nil {
 		return nil, core.ToPluginError(errExecute)
@@ -267,7 +282,14 @@ func (a *App) runStreamExecution(streamCtx context.Context, cancelStream context
 		streamID:     streamID,
 		cancelStream: cancelStream,
 	}
-	errForward := prepared.vendor.ExecuteStream(ctx, prepared.credential, prepared.executeRequest(), sink)
+	var errForward error
+	if prepared.admit != nil {
+		errForward = prepared.admit()
+		ctx = hostbridge.WithHTTPAdmission(ctx, prepared.admit)
+	}
+	if errForward == nil {
+		errForward = prepared.vendor.ExecuteStream(ctx, prepared.credential, prepared.executeRequest(), sink)
+	}
 	// 宿主侧取消的流没有完整的供应商执行结果。
 	if streamCtx.Err() == nil {
 		a.admin.RecordAliasExecution(prepared.alias, prepared.vendor.ID(), errForward)
@@ -387,8 +409,11 @@ func (a *App) prepareExecution(request []byte) (preparedExecution, error) {
 			http.StatusBadRequest)
 	}
 
-	ctx := hostbridge.WithCallbackID(context.Background(), prepared.rpc.HostCallbackID)
-	credential, vendor, errResolve := a.resolveVendorCredential(ctx, prepared.rpc.HostCallbackID,
+	memberBody, errMember := a.prepareMemberExecution(&prepared)
+	if errMember != nil {
+		return prepared, errMember
+	}
+	credential, vendor, errResolve := a.resolveVendorCredential(prepared.ctx, prepared.rpc.HostCallbackID,
 		prepared.rpc.StorageJSON, prepared.rpc.AuthID, prepared.rpc.AuthAttributes)
 	if errResolve != nil {
 		return prepared, errResolve
@@ -406,6 +431,18 @@ func (a *App) prepareExecution(request []byte) (preparedExecution, error) {
 	// 因此还原必须发生在两者之前。
 	prepared.model, prepared.alias = a.models.ResolveExecutionModel(vendor.ID(), bareModel)
 	prepared.modelAliased = prepared.model != bareModel
+	if prepared.verification != nil {
+		if vendor.ID() != admin.MemberVerificationVendor {
+			return prepared, memberExecutionDenied()
+		}
+		prepared.rpc.Payload = admin.MemberVerificationBody(prepared.model)
+		prepared.modelAliased = false
+	} else if memberBody != nil {
+		// 请求体模型使用已授权的凭证模型，覆盖按请求体选择模型的供应商。
+		memberBody["model"], _ = json.Marshal(prepared.model)
+		prepared.rpc.Payload, _ = json.Marshal(memberBody)
+		prepared.modelAliased = false
+	}
 
 	// 检查模型是否已被插件配置禁用（禁用键是 vendor:model，跨供应商互不影响）。
 	// 用官方 ID 判定：管理页展示与写入的禁用键都是官方 ID，别名只是对外名字。

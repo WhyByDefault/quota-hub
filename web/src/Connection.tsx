@@ -82,7 +82,7 @@ function VerifyStatus({ t, verified, error, verify, refresh, verifying, disabled
       {error === 'model_unavailable' ? <div className="row">
         <button onClick={() => document.getElementById('model')?.focus()}>{t('changeModel')}</button>
         <button onClick={refresh}>{t('refresh')}</button>
-      </div> : <button className="primary" disabled={disabled || error === 'quota_exhausted'} onClick={verify}>
+      </div> : <button className="primary" disabled={disabled || error === 'quota_exhausted' || error === 'manual_verification'} onClick={verify}>
         {t(verifying ? 'verifying' : error ? 'retryVerify' : 'verify')}
       </button>}
       <small>{t('verifyScope')}</small>

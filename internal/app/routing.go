@@ -196,6 +196,7 @@ func (a *App) handleRoutingAfterAuth(request []byte) ([]byte, error) {
 	var rpc struct {
 		Headers        http.Header
 		CallerScope    string
+		Model          string
 		RequestedModel string
 		HostCallbackID string `json:"host_callback_id"`
 		Metadata       struct {
@@ -206,8 +207,8 @@ func (a *App) handleRoutingAfterAuth(request []byte) ([]byte, error) {
 		return nil, core.NewPluginError("invalid_request", "invalid routing request", http.StatusBadRequest)
 	}
 	// 宿主可能把同名模型同时注册到别的 provider。选中凭证后在出站前校验其归属。
-	if member, found := a.members.ResolveCallerScope(rpc.CallerScope); found {
-		if !a.Config().MembersEnabled || !member.Allows(rpc.RequestedModel) || rpc.Metadata.AuthIndex == "" {
+	if member, handled := a.memberForRequest(rpc.CallerScope, rpc.Headers); handled {
+		if !member.Allows(rpc.RequestedModel) || (rpc.Model != "" && rpc.Model != rpc.RequestedModel) || rpc.Metadata.AuthIndex == "" {
 			return rejectMemberRequest(http.StatusForbidden, "Member model access unavailable")
 		}
 		raw, err := hostbridge.Call(rpc.HostCallbackID, pluginabi.MethodHostAuthModels, pluginapi.HostAuthModelsRequest{AuthIndex: rpc.Metadata.AuthIndex})
@@ -216,7 +217,9 @@ func (a *App) handleRoutingAfterAuth(request []byte) ([]byte, error) {
 			return rejectMemberRequest(http.StatusServiceUnavailable, "Member model catalog unavailable")
 		}
 		entry := chosen.Credentials[0]
-		if entry.AuthIndex != rpc.Metadata.AuthIndex || entry.Provider != providerKey || !slices.Contains(entry.Models, rpc.RequestedModel) {
+		current, _ := a.memberForRequest(rpc.CallerScope, rpc.Headers)
+		if !current.Allows(rpc.RequestedModel) || entry.AuthIndex != rpc.Metadata.AuthIndex ||
+			entry.Provider != providerKey || !slices.Contains(entry.Models, rpc.RequestedModel) {
 			return rejectMemberRequest(http.StatusForbidden, "Model is not enabled for this member")
 		}
 	}

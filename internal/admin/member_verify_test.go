@@ -16,6 +16,54 @@ import (
 	"freetier2api-plugin/internal/hostbridge"
 )
 
+func TestMemberCatalogTimeoutDuringHostCallback(t *testing.T) {
+	svc, _ := newPortalFixture(t)
+	member := core.Member{Status: core.MemberActive}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	hostbridge.Configure(func(_ string, method string, _ any) (json.RawMessage, error) {
+		if method != pluginabi.MethodHostAuthModels {
+			t.Errorf("到期后不得继续查询目录，收到 %s", method)
+			return nil, errors.New("unexpected callback")
+		}
+		close(entered)
+		<-release
+		return json.RawMessage(`{"credentials":[]}`), nil
+	})
+	t.Cleanup(func() { hostbridge.Configure(nil) })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := svc.portalMemberModels(ctx, member, "")
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("目录未查询宿主")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("目录应返回取消状态，收到 %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("目录查询等待了不可抢占的宿主回调")
+	}
+	once.Do(func() { close(release) })
+	deadline := time.Now().Add(time.Second)
+	for len(svc.memberCatalogSlots) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("目录查询未释放名额")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestMemberVerificationStatusMapping(t *testing.T) {
 	_, limited := hostbridge.DecodeEnvelope([]byte(`{"ok":false,"error":{"code":"busy","message":"internal-private","http_status":429}}`))
 	cases := []struct {
@@ -61,6 +109,9 @@ func TestMemberVerificationStatusMapping(t *testing.T) {
 func TestMemberVerificationBoundedAndScoped(t *testing.T) {
 	svc := newService(t)
 	member := core.Member{ID: "first", Status: core.MemberActive}
+	verify := func(ctx context.Context, model string) pluginapi.ManagementResponse {
+		return svc.verifyMember(ctx, member, model, "pinned-auth", func() bool { return true })
+	}
 	ctx, cancel := context.WithCancel(hostbridge.WithCallbackID(t.Context(), "from-abi"))
 	defer cancel()
 	started := make(chan pluginapi.HostModelExecutionRequest, 2)
@@ -77,10 +128,11 @@ func TestMemberVerificationBoundedAndScoped(t *testing.T) {
 	})
 	t.Cleanup(func() { hostbridge.Configure(nil) })
 	result := make(chan pluginapi.ManagementResponse, 1)
-	go func() { result <- svc.verifyMember(ctx, member, "selected") }()
+	go func() { result <- verify(ctx, "selected") }()
 	select {
 	case req := <-started:
-		if req.CallerScope != core.MemberCallerScope(member.ID) || req.ForcedProvider != core.ProviderKey ||
+		if !strings.HasPrefix(req.CallerScope, MemberVerificationScopePrefix) || req.ForcedProvider != core.ProviderKey ||
+			req.AuthID != "pinned-auth" ||
 			req.Path != "/v1/chat/completions" || len(req.Headers) != 1 || req.Headers.Get("Content-Type") != "application/json" ||
 			req.Model != "selected" || req.EntryProtocol != "openai" || req.ExitProtocol != "openai" {
 			t.Fatal("验证必须限于当前成员、渠道和所选模型，不透传浏览器请求")
@@ -95,17 +147,22 @@ func TestMemberVerificationBoundedAndScoped(t *testing.T) {
 			len(prompt.Messages) != 1 || prompt.Messages[0].Role != "user" || prompt.Messages[0].Content != "Reply only OK." {
 			t.Fatal("应发出固定的单条非流式最小调用")
 		}
+		if svc.ClaimMemberVerification(req.CallerScope, "selected", "other-auth") != nil ||
+			svc.ClaimMemberVerification(req.CallerScope, "selected", req.AuthID) == nil ||
+			svc.ClaimMemberVerification(req.CallerScope, "selected", req.AuthID) != nil {
+			t.Fatal("只允许选中的凭证执行一次")
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("验证未到达宿主")
 	}
-	if svc.verifyMember(ctx, member, "other").StatusCode != http.StatusTooManyRequests {
+	if verify(ctx, "other").StatusCode != http.StatusTooManyRequests {
 		t.Fatal("同一成员并发验证应拒绝")
 	}
 	cancel()
 	if got := <-result; got.StatusCode != http.StatusGatewayTimeout {
 		t.Fatal("取消后应及时返回")
 	}
-	if svc.verifyMember(t.Context(), member, "selected").StatusCode != http.StatusTooManyRequests {
+	if verify(t.Context(), "selected").StatusCode != http.StatusTooManyRequests {
 		t.Fatal("宿主尚未返回，不能启动另一请求")
 	}
 	release.Do(func() { close(wait) })
@@ -125,7 +182,7 @@ func TestMemberVerificationBoundedAndScoped(t *testing.T) {
 	for range cap(svc.verifySlots) {
 		svc.verifySlots <- struct{}{}
 	}
-	if svc.verifyMember(t.Context(), member, "selected").StatusCode != 429 {
+	if verify(t.Context(), "selected").StatusCode != 429 {
 		t.Fatal("应限制同时进入宿主的调用数")
 	}
 }

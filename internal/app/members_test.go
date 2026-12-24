@@ -2,9 +2,13 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"freetier2api-plugin/cpasdk/pluginabi"
 	"freetier2api-plugin/cpasdk/pluginapi"
@@ -28,7 +32,7 @@ func TestMembersFrontendAuthAndIntercept(t *testing.T) {
 	stubMemberRegistry(t)
 	a.models.SetAlias("workbuddycn", "deepseek-v4.1-flash", "ds-v4.1-flash")
 	caps := a.Registration().Capabilities
-	if !caps.FrontendAuthProvider || !caps.FrontendAuthProviderOmitBody ||
+	if !caps.FrontendAuthProvider || caps.FrontendAuthProviderOmitBody ||
 		!caps.RequestInterceptor || !caps.RequestInterceptorOmitBodyBefore ||
 		!caps.ResponseInterceptor || !caps.ResponseInterceptorOmitRequestBodies {
 		t.Fatal("关闭图片路由时仍需支持成员认证与入站拦截")
@@ -73,8 +77,12 @@ func TestMembersFrontendAuthAndIntercept(t *testing.T) {
 	}
 	scope := core.MemberCallerScope(got.Principal)
 	intercept := func(scope string) pluginapi.RequestInterceptResponse {
+		var requestHeaders http.Header
+		if scope == core.MemberCallerScope(member.ID) {
+			requestHeaders = headers
+		}
 		return routingRPC[pluginapi.RequestInterceptResponse](t, a, pluginabi.MethodRequestInterceptBefore,
-			pluginapi.RequestInterceptRequest{CallerScope: scope, Model: "ds-v4.1-flash"})
+			pluginapi.RequestInterceptRequest{CallerScope: scope, Headers: requestHeaders, Model: "ds-v4.1-flash"})
 	}
 	if got := intercept(scope); got.Terminate {
 		t.Fatal("有效成员请求应继续执行")
@@ -170,7 +178,8 @@ func TestMemberProxyRejectsMismatchesBeforeExecution(t *testing.T) {
 	}
 	after := func(index string) pluginapi.RequestInterceptResponse {
 		return routingRPC[pluginapi.RequestInterceptResponse](t, a, pluginabi.MethodRequestInterceptAfter,
-			pluginapi.RequestInterceptRequest{CallerScope: scope, RequestedModel: assigned, Metadata: map[string]any{"selected_auth_index": index}})
+			pluginapi.RequestInterceptRequest{CallerScope: scope, Headers: http.Header{"Authorization": {"Bearer " + key}},
+				RequestedModel: assigned, Metadata: map[string]any{"selected_auth_index": index}})
 	}
 	if after("fixture").Terminate || !after("").Terminate || !after("foreign").Terminate {
 		t.Fatal("选中凭证必须属于当前插件的模型池")
@@ -188,6 +197,149 @@ func TestMemberProxyRejectsMismatchesBeforeExecution(t *testing.T) {
 	}
 	if before(core.MemberCallerScope("native"), "native", assigned, assigned).Terminate {
 		t.Fatal("宿主目录故障不得影响原生凭证")
+	}
+}
+
+func TestMemberChangeDuringSelectedCredentialLookupStopsUpstream(t *testing.T) {
+	for _, change := range []string{"rotate", "disable", "directory"} {
+		t.Run(change, func(t *testing.T) {
+			a, member, key := memberProxyFixture(t)
+			const model = "ds-v4.1-flash"
+			const authIndex = "selected"
+			scope := core.MemberCallerScope(member.ID)
+			headers := http.Header{"Authorization": {"Bearer " + key}}
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			defer once.Do(func() { close(release) })
+			var upstream atomic.Int32
+			hostbridge.Configure(func(_ string, method string, payload any) (json.RawMessage, error) {
+				switch method {
+				case pluginabi.MethodHostAuthModels:
+					if payload.(pluginapi.HostAuthModelsRequest).AuthIndex != authIndex {
+						t.Error("应只查所选凭证")
+					}
+					close(entered)
+					<-release
+					return json.Marshal(pluginapi.HostAuthModelsResponse{Credentials: []pluginapi.HostAuthModels{{
+						AuthIndex: authIndex, Provider: providerKey, Models: []string{model},
+					}}})
+				case pluginabi.MethodHostHTTPDo:
+					upstream.Add(1)
+				default:
+					t.Errorf("意外宿主回调 %s", method)
+				}
+				return nil, nil
+			})
+			request, _ := json.Marshal(pluginapi.RequestInterceptRequest{
+				CallerScope: scope, Headers: headers, Model: model, RequestedModel: model,
+				Metadata: map[string]any{"selected_auth_index": authIndex},
+			})
+			type result struct {
+				Response pluginapi.RequestInterceptResponse `json:"result"`
+			}
+			done := make(chan result, 1)
+			go func() {
+				var got result
+				raw, err := a.handleRoutingAfterAuth(request)
+				if err != nil || json.Unmarshal(raw, &got) != nil {
+					t.Error("后置拦截未返回有效结果")
+				} else if !got.Response.Terminate {
+					// 模拟 CPA 仅在后置拦截放行时派发。
+					_, _ = hostbridge.Call("", pluginabi.MethodHostHTTPDo, nil)
+				}
+				done <- got
+			}()
+			select {
+			case <-entered:
+			case <-time.After(time.Second):
+				t.Fatal("后置拦截未查询所选凭证")
+			}
+			var err error
+			switch change {
+			case "rotate":
+				_, _, err = a.members.RotateKey(member.ID, member.AllowedModels)
+			case "disable":
+				_, err = a.members.SetStatus(member.ID, core.MemberDisabled)
+			case "directory":
+				err = a.members.Configure(t.TempDir())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			once.Do(func() { close(release) })
+			select {
+			case got := <-done:
+				if !got.Response.Terminate || got.Response.StatusCode != 403 || upstream.Load() != 0 {
+					t.Fatal("宿主凭证查询期间失效的成员请求不得访问上游")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("释放后置查询后未收到结果")
+			}
+			if change == "directory" {
+				if _, handled := a.memberForRequest(scope, nil); !handled {
+					t.Fatal("切换状态目录后，已知 scope 缺少请求头时也不能视为原生")
+				}
+			}
+		})
+	}
+}
+
+func TestMemberExecutorBindsPayloadAndRechecksKey(t *testing.T) {
+	a := MustNew(Options{Factories: BuiltinFactories()})
+	cfg := a.Config()
+	cfg.MembersEnabled, cfg.StateDir = true, t.TempDir()
+	if err := a.ApplyConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	const official = "fixture/unit-model"
+	const model = "cline-" + official
+	a.models.LoadCachedState([]core.CachedModel{{VendorID: "cline", ID: official}})
+	member, key, err := a.members.Invite("执行边界", core.MemberModels{model})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	hostbridge.Configure(func(_ string, method string, payload any) (json.RawMessage, error) {
+		if method != pluginabi.MethodHostHTTPDo {
+			t.Fatalf("意外宿主回调 %s", method)
+		}
+		calls++
+		raw, _ := json.Marshal(payload)
+		var request struct{ Body []byte }
+		var body struct{ Model string }
+		if json.Unmarshal(raw, &request) != nil || json.Unmarshal(request.Body, &body) != nil ||
+			body.Model != official {
+			t.Fatal("出站请求体没有采用选定凭证的官方模型")
+		}
+		return json.Marshal(pluginapi.HTTPResponse{StatusCode: http.StatusOK, Body: []byte(`{}`)})
+	})
+	t.Cleanup(func() { hostbridge.Configure(nil) })
+	rpc := executorRPCRequest{ExecutorRequest: pluginapi.ExecutorRequest{
+		Model: model, AuthProvider: providerKey,
+		Metadata:    map[string]any{pluginapi.CallerScopeMetadataKey: core.MemberCallerScope(member.ID), "requested_model": model},
+		Headers:     http.Header{"Authorization": {"Bearer " + key}},
+		Payload:     []byte(`{"model":"cline-fixture/unit-model","messages":[]}`),
+		StorageJSON: []byte(`{"vendor":"cline","accessToken":"offline-cline-fixture"}`),
+	}}
+	execute := func(status int) {
+		t.Helper()
+		input, _ := json.Marshal(rpc)
+		_, err := a.handleExecutorExecute(input)
+		var pluginErr *core.PluginError
+		if (status == 200 && err != nil) || (status != 200 && (!errors.As(err, &pluginErr) || pluginErr.HTTPStatus != status)) {
+			t.Fatalf("期望状态 %d，执行错误类型为 %T", status, err)
+		}
+	}
+	execute(200)
+	rpc.OriginalRequest = []byte(`{"model":"cline-fixture/unit-model","model":"cline-fixture/unit-model"}`)
+	execute(400)
+	rpc.OriginalRequest = nil
+	if _, _, err := a.members.RotateKey(member.ID, member.AllowedModels); err != nil {
+		t.Fatal(err)
+	}
+	execute(403)
+	if calls != 1 {
+		t.Fatalf("只有正常请求可访问模拟上游，实际 %d 次", calls)
 	}
 }
 

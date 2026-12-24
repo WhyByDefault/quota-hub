@@ -61,7 +61,7 @@ const messages = {
   verify: ['验证连接', 'Verify connection'],
   retryVerify: ['重试验证', 'Retry verification'],
   verifying: ['正在验证…', 'Verifying…'],
-  verifyNote: ['使用当前成员身份向模型发送一次简短请求，可能消耗额度。', 'Sends one short request to the model as you. This may use quota.'],
+  verifyNote: ['支持自动验证的模型会收到一次简短请求，可能消耗额度。', 'Models that support automatic verification receive one short request. This may use quota.'],
   verifyScope: ['验证服务端调用，不会读取本机客户端配置。', 'This checks the server call. It cannot inspect your local client.'],
   changeModel: ['更换模型', 'Change model'],
   loading: ['正在加载…', 'Loading…'],
@@ -81,6 +81,7 @@ const messages = {
   rate_limited: ['请求过于频繁，请稍后重试。', 'Too many requests. Try again shortly.'],
   quota_exhausted: ['额度不足，请联系管理员。', 'Insufficient quota. Contact your administrator.'],
   timeout: ['请求超时，请稍后重试。', 'The request timed out. Try again shortly.'],
+  manual_verification: ['此模型当前需手动验证。切换到「直接 API」，复制最小调用示例，设置本机 QUOTA_HUB_KEY 后运行一次。渠道可能调整输出上限，宿主可能重试，调用会消耗额度。', 'This model currently requires manual verification. Select Direct API, copy the minimal request, set QUOTA_HUB_KEY locally, and run it once. The channel may raise the output limit, the host may retry, and the call uses quota.'],
   verify_failed: ['验证失败，请稍后重试或联系管理员。', 'Verification failed. Retry or contact your administrator.'],
   bad_request: ['请求参数无效，请刷新页面后重试。', 'Invalid request. Reload the page and retry.'],
 } as const

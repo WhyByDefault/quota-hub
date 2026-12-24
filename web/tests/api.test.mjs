@@ -97,6 +97,7 @@ test('中英文使用同一状态码，限流和超时可重试，拒绝回显�
   const session = await start()
   for (const [httpCode, reason, expected] of [
     [429, '', 'rate_limited'], [504, '', 'timeout'], [402, '', 'quota_exhausted'],
+    [422, 'manual_verification', 'manual_verification'],
     [403, 'model_unavailable', 'model_unavailable'], [502, 'private', 'verify_failed'],
   ]) {
     status = httpCode
