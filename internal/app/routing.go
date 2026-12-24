@@ -38,6 +38,7 @@ func (a *App) handleSchedulerPick(request []byte) ([]byte, error) {
 type routeChannel struct {
 	cost           float64
 	model          string
+	requested      string
 	disabled       bool
 	supportsImages bool
 }
@@ -80,14 +81,16 @@ func (a *App) pickRoute(rpc pluginapi.SchedulerPickRequest) pluginapi.SchedulerP
 		}
 		channel, ok := channels[vendor.ID()]
 		if !ok {
-			official := a.resolveOutboundModel(vendor.ID(), model)
+			requested := model
+			official := a.resolveOutboundModel(vendor.ID(), requested)
 			credits, supportsImages, found := a.models.RoutingMetadata(vendor.ID(), official)
 			if !found && official == model && baseModel != "" {
+				requested = baseModel
 				official = a.resolveOutboundModel(vendor.ID(), baseModel)
 				credits, supportsImages, _ = a.models.RoutingMetadata(vendor.ID(), official)
 			}
 			channel = routeChannel{
-				cost: routingCost(credits), supportsImages: supportsImages, model: official,
+				cost: routingCost(credits), supportsImages: supportsImages, model: official, requested: requested,
 				disabled: !core.RealmEnabled(cfg.EnabledRealms, vendor.Region()) || a.isModelDisabled(vendor.ID(), official),
 			}
 			channels[vendor.ID()] = channel
@@ -98,8 +101,9 @@ func (a *App) pickRoute(rpc pluginapi.SchedulerPickRequest) pluginapi.SchedulerP
 			continue
 		}
 		fileID := core.FirstNonEmpty(candidate.Attributes["uid"], core.FileIDFromFileName(candidate.ID))
-		allowed, halfOpen := a.healthEligibility(healthTargetFor(vendor.ID(), fileID, candidate.ID, channel.model))
-		if !allowed {
+		target := healthTargetFor(vendor.ID(), fileID, candidate.ID, channel.model)
+		allowed, halfOpen := a.healthEligibility(target)
+		if !allowed || a.store.ModelRouteBlocked(target.model, target.aliasKey, channel.requested) {
 			result.ExcludeCandidates = append(result.ExcludeCandidates, candidate.ID)
 			healthExcluded = true
 			continue

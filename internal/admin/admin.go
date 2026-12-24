@@ -140,6 +140,11 @@ func (s *Service) managementRoutes(prefix string) []pluginapi.ManagementRoute {
 		{Method: "GET", Path: prefix + upstreamErrorPath, Description: "查询最近的脱敏上游执行错误。"},
 		{Method: "GET", Path: prefix + healthPath, Description: "查看渠道健康和别名可用性。"},
 		{Method: "POST", Path: prefix + healthPath + "/recheck", Description: "人工修复后重新检查一个账号。"},
+		{Method: "GET", Path: prefix + modelAvailabilityPath, Description: "查询按账号划分的模型目录与探测证据。"},
+		{Method: "POST", Path: prefix + modelProbePath, Description: "探测显式选中的模型。"},
+		{Method: "GET", Path: prefix + modelProbePath, Description: "按任务编号查询模型探测进度。"},
+		{Method: "POST", Path: prefix + modelProbePath + "/cancel", Description: "取消模型探测任务。"},
+		{Method: "POST", Path: prefix + modelAvailabilityPath, Description: "停用、排除或恢复指定账号的模型。"},
 		{Method: "GET", Path: prefix + "/members", Description: "查看成员与访问状态。"},
 		{Method: "POST", Path: prefix + "/members", Description: "邀请成员并签发访问凭证。"},
 		{Method: "POST", Path: prefix + "/members/status", Description: "变更成员访问状态。"},
@@ -222,6 +227,15 @@ func (s *Service) Handle(request []byte) ([]byte, error) {
 
 	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, healthPath):
 		return core.OKEnvelope(s.healthResponse(rpc, false))
+
+	case (method == http.MethodGet || method == http.MethodPost) && matchesManagementPath(rpc.Path, id.ID, modelAvailabilityPath):
+		return core.OKEnvelope(s.modelAvailabilityResponse(rpc, method))
+
+	case (method == http.MethodGet || method == http.MethodPost) && matchesManagementPath(rpc.Path, id.ID, modelProbePath):
+		return core.OKEnvelope(s.modelProbeResponse(rpc, method))
+
+	case method == http.MethodPost && matchesManagementPath(rpc.Path, id.ID, modelProbePath+"/cancel"):
+		return core.OKEnvelope(s.cancelModelProbeResponse(rpc))
 
 	case method == http.MethodPost && matchesManagementPath(rpc.Path, id.ID, healthPath+"/recheck"):
 		return core.OKEnvelope(s.healthResponse(rpc, true))

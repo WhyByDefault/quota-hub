@@ -89,7 +89,7 @@ func (s *Store) ApplyModelProfile(plan func(current State) (aliases map[string]s
 	next.DisabledModels = disabled
 	next.ModelProfile = profile
 	next.RestartPending = true
-	if err := s.commitModelProfileLocked(next); err != nil {
+	if err := s.commitStateLocked(next); err != nil {
 		_ = os.Remove(path)
 		return false, err
 	}
@@ -176,7 +176,7 @@ func (s *Store) RollbackModelProfile() error {
 	next.DisabledModels = saved.DisabledModels
 	next.ModelProfile = saved.ModelProfile
 	next.RestartPending = true
-	if err := s.commitModelProfileLocked(next); err != nil {
+	if err := s.commitStateLocked(next); err != nil {
 		return err
 	}
 	// 旧格式仍可沿链回滚。只清理本次已消费的快照。
@@ -184,7 +184,7 @@ func (s *Store) RollbackModelProfile() error {
 	return nil
 }
 
-func (s *Store) commitModelProfileLocked(next State) error {
+func (s *Store) commitStateLocked(next State) error {
 	next.Version = Version
 	raw, err := json.Marshal(&next)
 	if err != nil {

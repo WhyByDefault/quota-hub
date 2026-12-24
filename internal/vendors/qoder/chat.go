@@ -112,7 +112,7 @@ func RunChatCompletions(ctx context.Context, b *Bridge, payload []byte, w io.Wri
 //
 // emit 收到的是裸 JSON 载荷，外层由 hostStreamSink.Emit 统一格式化为合法的 SSE 格式。
 // ctx 由调用方传入：客户端断开时上游请求必须跟着取消，否则生成继续跑、额度照扣。
-func StreamChatCompletions(ctx context.Context, b *Bridge, payload []byte, emit func([]byte) error) error {
+func StreamChatCompletions(ctx context.Context, b *Bridge, payload []byte, singleAttempt bool, emit func([]byte) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -130,7 +130,7 @@ func StreamChatCompletions(ctx context.Context, b *Bridge, payload []byte, emit 
 	// 被掐），继续生成只会白烧额度，必须停下来并把错误交给调用方。
 	var emitErr error
 	errCall := b.CallQoderWithOpts(ctx, InferAgent(req.Model), messages, req.Model, req.Tools,
-		CallOpts{MaxTokens: req.MaxTokens}, func(d Delta) {
+		CallOpts{MaxTokens: req.MaxTokens, SingleAttempt: singleAttempt}, func(d Delta) {
 			if emitErr != nil {
 				return
 			}
@@ -875,7 +875,7 @@ func (c *BearerClient) callGet(ctx context.Context, fullURL string) (map[string]
 //
 // 连接阶段（建流之前）带同账号瞬时重试：418/5xx/传输抖动 → 1s/2s 退避最多
 // TransientMaxRetries 次。建流成功后的流内错误由上层（第 3 步信封重试）处理。
-func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, jsonBody interface{}, extra map[string]string, onLine func(string) bool) error {
+func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, jsonBody interface{}, extra map[string]string, singleAttempt bool, onLine func(string) bool) error {
 	pathSig, err := PathSigFrom(fullURL)
 	if err != nil {
 		return fmt.Errorf("Qoder 流式请求地址无效")
@@ -894,7 +894,11 @@ func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, json
 	var lastErr error
 	queueWaits := 0
 	maxQueueWaits := QueueMaxWaits()
-	for attempt := 0; attempt <= TransientMaxRetries+maxQueueWaits; attempt++ {
+	maxRetries := TransientMaxRetries
+	if singleAttempt {
+		maxQueueWaits, maxRetries = 0, 0
+	}
+	for attempt := 0; attempt <= maxRetries+maxQueueWaits; attempt++ {
 		if attempt > 0 {
 			if !core.SleepContext(ctx, RetryBackoff(attempt)) {
 				return ctx.Err()
@@ -917,7 +921,7 @@ func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, json
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if IsTransientTransport(err) && attempt < TransientMaxRetries {
+			if IsTransientTransport(err) && attempt < maxRetries {
 				logger.Info("打开流时遇到传输层瞬时错误（第 %d/%d 次），%d 秒后重试",
 					attempt+1, TransientMaxRetries+maxQueueWaits+1, attempt+1)
 				continue
@@ -944,7 +948,7 @@ func (c *BearerClient) openStreamLines(ctx context.Context, fullURL string, json
 			if signal, queued := ParseQueueSignal(detail); queued {
 				return QueueSignalError(signal)
 			}
-			if IsTransientUpstream(resp.StatusCode, detail) && attempt < TransientMaxRetries {
+			if IsTransientUpstream(resp.StatusCode, detail) && attempt < maxRetries {
 				logger.Info("打开流时上游 HTTP %d（第 %d/%d 次），%d 秒后重试",
 					resp.StatusCode, attempt+1, TransientMaxRetries+maxQueueWaits+1, attempt+1)
 				continue
@@ -1707,8 +1711,9 @@ func DeepCopyMap(m map[string]interface{}) map[string]interface{} {
 
 // CallOpts 控制单次 CallQoder 的可选行为。
 type CallOpts struct {
-	IsReasoning bool // 是否启用推理模式（对应上游 model_config.is_reasoning）
-	MaxTokens   int  // 客户端请求的 max_tokens，0 表示使用模板默认值
+	IsReasoning   bool // 是否启用推理模式（对应上游 model_config.is_reasoning）
+	MaxTokens     int  // 客户端请求的 max_tokens，0 表示使用模板默认值
+	SingleAttempt bool // 按需探测只发送一次模型请求。
 }
 
 func (b *Bridge) CallQoder(ctx context.Context, agent string, messages []interface{}, model string, tools interface{}, onDelta func(Delta)) error {
@@ -1885,7 +1890,7 @@ func (b *Bridge) CallQoderWithOpts(ctx context.Context, agent string, messages [
 			}
 			onDelta(d)
 		}
-		streamErr := b.client.openStreamLines(ctx, qurl, body, extra,
+		streamErr := b.client.openStreamLines(ctx, qurl, body, extra, opts.SingleAttempt,
 			deltaDispatcher(onDeltaWrapped, &upstreamErr))
 		if upstreamErr == nil && streamErr == nil {
 			// 上游正常关流但未发出任何有效 delta/usage 帧：对齐 hub
@@ -1901,7 +1906,7 @@ func (b *Bridge) CallQoderWithOpts(ctx context.Context, agent string, messages [
 		} else {
 			lastErr = streamErr
 		}
-		if emitted || attempt >= TransientMaxRetries+maxQueueWaits || !isRetryableStreamError(lastErr) {
+		if opts.SingleAttempt || emitted || attempt >= TransientMaxRetries+maxQueueWaits || !isRetryableStreamError(lastErr) {
 			return lastErr
 		}
 	}

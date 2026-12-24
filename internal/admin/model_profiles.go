@@ -2,6 +2,7 @@ package admin
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -118,6 +119,7 @@ type profileModel struct {
 	core.CachedModel
 	key, aliasKey, slug, short string
 	active, extra              bool
+	channels                   []string
 }
 
 type profilePool struct {
@@ -292,6 +294,14 @@ func (c *Catalog) profilePlanLocked(current state.State, models []profileModel, 
 	groups := map[profilePool][]profileModel{}
 	for _, model := range models {
 		if !model.active || model.extra || canonical[model.aliasKey] != "" || baseDisabled[model.ID] || baseDisabled[model.key] {
+			continue
+		}
+		if model.channels != nil && !slices.ContainsFunc(model.channels, func(key string) bool {
+			accountID, _, _ := strings.Cut(key, ".")
+			mode := current.ModelAvailability[key].Mode
+			return mode != state.ModelDisabled && mode != state.ModelExcluded &&
+				current.ChannelHealth[key].ManualReason == "" && current.ChannelHealth[accountID].ManualReason == ""
+		}) {
 			continue
 		}
 		rate, known := profileRate(model.Credits)
@@ -548,9 +558,21 @@ func (s *Service) handleModelProfile(req pluginapi.ManagementRequest, action str
 	ctx, cancel := hostbridge.ManagementContext(req, requestTimeout)
 	defer cancel()
 	active := s.hostActiveVendors(ctx, hostbridge.RequestCallbackID(req))
+	var channels map[string][]string
+	if backend, ok := s.deps.(interface {
+		ModelProfileChannels(context.Context) (map[string][]string, error)
+	}); ok {
+		channels, err = backend.ModelProfileChannels(ctx)
+		if err != nil {
+			return modelProfileError(http.StatusServiceUnavailable, "无法读取渠道模型状态")
+		}
+	}
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	models := manager.profileModelsLocked(active)
+	for i := range models {
+		models[i].channels = channels[models[i].aliasKey]
+	}
 	if action == "preview" {
 		current := manager.store.Snapshot()
 		diff, _, _, _ := manager.profilePlanLocked(current, models, rules)

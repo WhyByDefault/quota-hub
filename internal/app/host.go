@@ -73,6 +73,7 @@ func (a *App) StartBackgroundWork() {
 		defer a.backgroundWG.Done()
 		a.runHealthMonitor(ctx)
 	}()
+	a.backgroundWG.Go(func() { a.runModelProbes(ctx) })
 	a.wakeHealthMonitor()
 }
 

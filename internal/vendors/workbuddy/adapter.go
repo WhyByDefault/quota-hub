@@ -248,8 +248,13 @@ func (v *adapter) ExecuteStream(ctx context.Context, cred *core.Credential, req 
 		Model:      req.Model,
 		ClientIP:   req.ClientIP,
 		Meta:       ChatMetaFromBody(req.Payload),
+		ModelProbe: req.ModelProbe,
 	})
 	if errStream != nil {
+		var failure *core.Failure
+		if req.ModelProbe && errors.As(errStream, &failure) && failure.Kind == core.FailureKindModelBlocked {
+			return errStream
+		}
 		return v.handleChatError(account, native, req.Model, errStream)
 	}
 	defer func() { _ = reader.Close() }()

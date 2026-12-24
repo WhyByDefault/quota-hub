@@ -36,9 +36,7 @@ type upstreamErrorHistory struct {
 
 // RecordUpstreamError 保存有上限的进程内快照，日志只记录固定分类、供应商和关联号。
 func (s *Service) RecordUpstreamError(vendorID, fileID, authID string, occurredAt time.Time, diagnostic core.ExecutionDiagnostic) string {
-	var randomID [16]byte
-	_, _ = rand.Read(randomID[:])
-	id := hex.EncodeToString(randomID[:])
+	id := NewDiagnosticID()
 	record := upstreamErrorRecord{
 		ExecutionDiagnostic: diagnostic,
 		RequestID:           id,
@@ -56,6 +54,12 @@ func (s *Service) RecordUpstreamError(vendorID, fileID, authID string, occurredA
 
 	logger.Error("上游执行失败 request_id=%s vendor_id=%s category=%s action=%s", id, vendorID, diagnostic.Category, diagnostic.Action)
 	return id
+}
+
+func NewDiagnosticID() string {
+	var randomID [16]byte
+	_, _ = rand.Read(randomID[:])
+	return hex.EncodeToString(randomID[:])
 }
 
 func (h *upstreamErrorHistory) snapshot(id string) []upstreamErrorRecord {

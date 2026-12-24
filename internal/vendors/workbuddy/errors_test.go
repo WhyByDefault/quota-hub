@@ -216,3 +216,16 @@ func TestClassifyDoesNotExposeRawBody(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeRequiresExplicitModelPermissionSignal(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"error":{"message":"You have no access to this model","code":"private-value"}}`: true,
+		`{"message":"该模型不可用"}`:                                                            true,
+		`{"message":"bad request","request_id":"no access to this model"}`:                false,
+		`{"message":"unmarshal chat params failed"}`:                                      false,
+	} {
+		if probeModelForbidden([]byte(body)) != want {
+			t.Fatalf("模型权限信号识别错误 %s", body)
+		}
+	}
+}

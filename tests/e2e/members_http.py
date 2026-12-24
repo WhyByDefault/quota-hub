@@ -17,6 +17,8 @@ NATIVE_KEY = "offline-native-fixture"
 MEMBERS_PATH = "/v0/management/plugins/freetier/members"
 UPSTREAM_ERRORS_PATH = "/v0/management/plugins/freetier/upstream-errors"
 HEALTH_PATH = "/v0/management/plugins/freetier/health"
+AVAILABILITY_PATH = "/v0/management/plugins/freetier/models/availability"
+PROBES_PATH = "/v0/management/plugins/freetier/models/probes"
 PRIVATE_ERROR_TEXT = "synthetic-private-upstream-detail"
 CHAT_PATH = "/v1/chat/completions"
 UPSTREAM_PREFIX = "/autoclaw-proxy/proxy/"
@@ -42,6 +44,12 @@ class Upstream(ThreadingHTTPServer):
         self.release_stream = threading.Event()
         self.redirect_status = None
         self.failure_status = None
+        self.failure_code = "synthetic-private-code"
+        self.hold_headers = False
+        self.headers_pending = threading.Event()
+        self.headers_canceled = threading.Event()
+        self.hold_probe_response = False
+        self.probe_closed = threading.Event()
 
     def chat_count(self):
         with self.lock:
@@ -91,6 +99,17 @@ class UpstreamHandler(BaseHTTPRequestHandler):
             return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.last_request = request
+        if self.server.hold_headers:
+            self.server.headers_pending.set()
+            self.connection.settimeout(5)
+            try:
+                if not self.connection.recv(1):
+                    self.server.headers_canceled.set()
+            except ConnectionResetError:
+                self.server.headers_canceled.set()
+            except TimeoutError:
+                pass
+            return
         if self.path == CLINE_CHAT and self.server.redirect_status:
             self.send_response(self.server.redirect_status)
             self.send_header("Location", CLINE_REDIRECT)
@@ -99,7 +118,7 @@ class UpstreamHandler(BaseHTTPRequestHandler):
             return
         if self.server.failure_status:
             self.send_json({
-                "error": {"code": "synthetic-private-code", "message": PRIVATE_ERROR_TEXT},
+                "error": {"code": self.server.failure_code, "message": PRIVATE_ERROR_TEXT},
             }, self.server.failure_status)
             return
         reply = {"id": "chatcmpl-fixture", "created": 1, "model": "fixture-model"}
@@ -117,6 +136,16 @@ class UpstreamHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.send_chunk(reply, "fixture-start", None)
         self.server.stream_started.set()
+        if self.server.hold_probe_response:
+            self.connection.settimeout(5)
+            try:
+                if not self.connection.recv(1):
+                    self.server.probe_closed.set()
+            except ConnectionResetError:
+                self.server.probe_closed.set()
+            except TimeoutError:
+                pass
+            return
         if self.server.release_stream.wait(timeout=45):
             self.send_chunk(reply, "fixture-finish", "stop")
             self.wfile.write(b"data: [DONE]\n\n")
@@ -168,6 +197,8 @@ plugins:
       cost_priority_routing: false
       auto_checkin: false
       auto_tasks: false
+      model_probe_concurrency: 1
+      model_probe_timeout_seconds: 2
       auto_raccoon_daily_grant: false
       log_to_host: false
       autoclawcn_base_url: "http://127.0.0.1:{upstream_port}"
@@ -600,6 +631,127 @@ def verify_health_recheck(upstream, account_id):
     print("PASS: 渠道健康鉴权、重启保留硬故障、无备选摘除和人工自检恢复", flush=True)
 
 
+def verify_model_probes(upstream):
+    def api(method, path, expected, body=None):
+        status, cache, raw = http_request(method, path, ADMIN_KEY, body)
+        assert status == expected and cache == "no-store", (method, path, status)
+        data = json.loads(raw)
+        assert data["schema_version"] == 1
+        for secret in (PRIVATE_ERROR_TEXT, "synthetic-private-code", "offline-upstream-fixture", "autoclawcn-test"):
+            assert secret.encode() not in raw
+        return data
+
+    def wait_batch(batch_id, status):
+        deadline = time.monotonic() + 7
+        while time.monotonic() < deadline:
+            current = api("GET", PROBES_PATH + "?id=" + batch_id, 200)
+            if current["status"] == status:
+                return current["items"]
+            time.sleep(0.05)
+        raise AssertionError(f"探测任务未进入 {status}")
+
+    def start(*targets):
+        return api("POST", PROBES_PATH, 202, {"targets": list(targets)})["id"]
+
+    def target(row):
+        return {field: row[field] for field in ("account_id", "model_id")}
+
+    with running_host():
+        before = upstream.chat_count()
+        rows = api("GET", AVAILABILITY_PATH, 200)["models"]
+        auto = next(row for row in rows if row["model_id"] == "fixture-model")
+        other = next(row for row in rows if row["model_id"] == "other-model")
+        cline = [row for row in rows if row["model_id"] == CLINE_OFFICIAL]
+        assert len(cline) == 2 and auto["result"] == "unknown" and auto["last_probe"] is None
+        assert upstream.chat_count() == before
+        member_key = management("模型探测成员", "POST", 201, body={"display_name": "probe-fixture"})["api_key"]
+        for unauthorized in (None, member_key, NATIVE_KEY):
+            for method, path in (("GET", AVAILABILITY_PATH), ("POST", AVAILABILITY_PATH),
+                                 ("GET", PROBES_PATH), ("POST", PROBES_PATH), ("POST", PROBES_PATH + "/cancel")):
+                status, _, _ = http_request(method, path, unauthorized, {} if method == "POST" else None)
+                assert status == 401, (method, path, status)
+                api("GET", AVAILABILITY_PATH, 200)
+        status, cache, _ = http_request("GET", AVAILABILITY_PATH, ADMIN_KEY, extra_headers={"X-Api-Key": member_key})
+        assert status == 403 and cache == "no-store"
+        api("POST", PROBES_PATH, 404, {"targets": [{**target(auto), "model_id": "unknown-fixture"}]})
+        result = api("POST", AVAILABILITY_PATH, 200, {**target(cline[0]), "mode": "excluded"})["model"]
+        assert not result["recommendation_eligible"] and result["result"] == "unknown"
+
+        upstream.hold_headers = True
+        try:
+            batch = start(target(auto), target(auto), target(other))
+            assert upstream.headers_pending.wait(timeout=4)
+            progress = api("GET", PROBES_PATH + "?id=" + batch, 200)
+            assert [item["status"] for item in progress["items"]] == ["running", "queued"]
+            duplicate = api("POST", PROBES_PATH, 409, {"targets": [target(other)]})
+            assert duplicate["error"] == "model_probe_busy"
+            api("POST", PROBES_PATH + "/cancel", 200, {"id": batch})
+            assert upstream.headers_canceled.wait(timeout=4)
+            assert [item["status"] for item in wait_batch(batch, "canceled")] == ["canceled", "canceled"]
+            assert upstream.chat_count() == before + 1
+            upstream.headers_canceled.clear()
+            result = wait_batch(start(target(other)), "completed")[0]["evidence"]
+            assert result["result"] == "timeout" and result["duration_ms"] >= 1000
+            assert upstream.headers_canceled.wait(timeout=4)
+            assert wait_batch(start(target(other)), "completed")[0]["reason"] == "probe_backoff"
+            assert upstream.chat_count() == before + 2
+        finally:
+            upstream.hold_headers = False
+
+        # 生成首个有效分片后立即结束，模拟上游尚未发送完成帧。
+        upstream.hold_probe_response = True
+        try:
+            result = wait_batch(start(target(auto)), "completed")[0]["evidence"]
+            assert upstream.probe_closed.wait(timeout=4)
+        finally:
+            upstream.hold_probe_response = False
+        assert result["result"] == "available" and result["probed_at"].endswith("Z")
+        assert upstream.last_request["stream"] is True and upstream.last_request["max_tokens"] >= 1
+
+        api("POST", AVAILABILITY_PATH, 200, {**target(cline[0]), "mode": "disabled"})
+        assert chat(NATIVE_KEY, model=CLINE_MODEL)[0] == 200
+        api("POST", AVAILABILITY_PATH, 200, {**target(cline[1]), "mode": "disabled"})
+        before = upstream.chat_count()
+        assert chat(NATIVE_KEY, model=CLINE_MODEL)[0] == 503 and upstream.chat_count() == before
+
+    with running_host():
+        saved = api("GET", AVAILABILITY_PATH, 200)["models"]
+        assert next(row for row in saved if row["model_id"] == "fixture-model")["result"] == "available"
+        assert all(row["mode"] == "disabled" for row in saved if row["model_id"] == CLINE_OFFICIAL)
+        api("POST", AVAILABILITY_PATH, 200, {**target(cline[0]), "mode": "enabled"})
+        assert chat(NATIVE_KEY, model=CLINE_MODEL)[0] == 200
+
+        upstream.failure_status = 400
+        upstream.failure_code = "model_forbidden"
+        try:
+            result = wait_batch(start(target(auto)), "completed")[0]["evidence"]
+            assert (result["result"], result["upstream_status"], result["upstream_code"]) == (
+                "http_400_forbidden", 400, "model_forbidden",
+            )
+            assert b"request_id=" + result["request_id"].encode() in Path("host.log").read_bytes()
+            before = upstream.chat_count()
+            assert wait_batch(start(target(auto)), "completed")[0]["reason"] == "health_blocked"
+            assert upstream.chat_count() == before
+        finally:
+            upstream.failure_status = None
+            upstream.failure_code = "synthetic-private-code"
+
+        upstream.failure_status = 429
+        try:
+            result = wait_batch(start(target(cline[0])), "completed")[0]["evidence"]
+            assert result["result"] == "rate_limited" and result["upstream_code"] is None
+            before = upstream.chat_count()
+            assert wait_batch(start(target(cline[0])), "completed")[0]["reason"] == "health_blocked"
+            assert upstream.chat_count() == before
+            model = next(row for row in api("GET", AVAILABILITY_PATH, 200)["models"] if target(row) == target(cline[0]))
+            assert model["mode"] == "enabled" and model["health_status"] == "cooling_down"
+            logs = Path("host.log").read_bytes()
+            assert PRIVATE_ERROR_TEXT.encode() not in logs and b"synthetic-private-code" not in logs
+        finally:
+            upstream.failure_status = None
+    print("PASS: 模型探测权限、单飞、并发上限、取消、超时、停用恢复、400 熔断与 429 冷却", flush=True)
+
+
 if __name__ == "__main__":
     with Upstream() as upstream:
         prepare_fixture(upstream.server_port)
@@ -612,6 +764,7 @@ if __name__ == "__main__":
             verify_guidance_ignores_upstream_redirects(upstream)
             account_id = verify_upstream_errors(upstream)
             verify_health_recheck(upstream, account_id)
+            verify_model_probes(upstream)
         finally:
             upstream.shutdown()
             thread.join()
