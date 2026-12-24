@@ -170,7 +170,7 @@ func (c *catalogCache) load(ctx context.Context, cred *Credential, cfg Config) (
 		c.mu.Lock()
 		entry, okCached = c.entries[key]
 		c.mu.Unlock()
-		if okCached && time.Since(entry.fetchedAt) < catalogTTL {
+		if okCached && time.Since(entry.fetchedAt) < catalogTTL && !entry.fetchedAt.Before(core.CatalogRateCutoff(ctx)) {
 			return entry, true
 		}
 	}
@@ -480,12 +480,8 @@ func (c *catalogCache) fetchModels(ctx context.Context, cred *Credential, cfg Co
 	}
 	out := make([]Model, 0, len(entry.metadata))
 	for _, model := range entry.metadata {
-		if time.Since(entry.fetchedAt) < catalogTTL {
-			model.catalogRate = model.Credits
-			model.catalogAt = entry.fetchedAt
-		} else {
-			model.catalogAt = time.Now()
-		}
+		model.catalogRate = model.Credits
+		model.catalogAt = entry.fetchedAt
 		out = append(out, model)
 	}
 	return out, nil

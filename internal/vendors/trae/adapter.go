@@ -183,6 +183,10 @@ func reportCatalogRates(ctx context.Context, fileID string, models []Model) {
 	at := time.Now()
 	if len(models) > 0 {
 		at = models[0].catalogAt
+		if time.Since(at) >= catalogTTL || at.Before(core.CatalogRateCutoff(ctx)) {
+			core.ReportCatalogRateUnavailable(ctx, fileID)
+			return
+		}
 	}
 	core.ReportCatalogRatesAt(ctx, fileID, "account", at, models,
 		func(model Model) string { return model.ID }, func(model Model) string { return model.catalogRate })

@@ -279,6 +279,10 @@ func (s *Store) Load() (*State, error) {
 		s.cache = New()
 		return s.cache, nil
 	}
+	if excess := len(loaded.FreePoolAudit) - FreePoolAuditRetention; excess > 0 {
+		loaded.FreePoolAudit = slices.Clone(loaded.FreePoolAudit[excess:])
+		s.dirty = true
+	}
 	normalize(&loaded)
 	s.cache = &loaded
 	return s.cache, nil

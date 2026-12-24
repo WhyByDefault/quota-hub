@@ -17,9 +17,32 @@ type CatalogRates struct {
 	Scope      string
 	Rates      map[string]string
 	ObservedAt time.Time
+	// Unavailable 表示本轮目录没有可用的新证据（上游不可用、只回退到旧缓存）。
+	// 它只撤销免费资格，不是一次计费观察：不写审计，也不发计费变动告警。
+	Unavailable bool
 }
 
 type catalogRatesKey struct{}
+type catalogRateCutoffKey struct{}
+
+// WithCatalogRateCutoff 把「可接受的证据观察时刻下限」带进供应商的目录调用：
+// 早于它的缓存条目不能当作本轮证据，供应商需要重新取证。
+func WithCatalogRateCutoff(ctx context.Context, cutoff time.Time) context.Context {
+	return context.WithValue(ctx, catalogRateCutoffKey{}, cutoff)
+}
+
+// CatalogRateCutoff 读取下限；未设置时返回零值（不过滤任何缓存）。
+func CatalogRateCutoff(ctx context.Context) time.Time {
+	cutoff, _ := ctx.Value(catalogRateCutoffKey{}).(time.Time)
+	return cutoff
+}
+
+// ReportCatalogRateUnavailable 保留目录回退，同时将取证失败单独报告给目录层。
+func ReportCatalogRateUnavailable(ctx context.Context, fileID string) {
+	if record, ok := ctx.Value(catalogRatesKey{}).(func(CatalogRates)); ok {
+		record(CatalogRates{FileID: fileID, Unavailable: true})
+	}
+}
 
 func CollectCatalogRates(ctx context.Context) (context.Context, func() CatalogRates) {
 	var observed CatalogRates

@@ -228,7 +228,7 @@ func (c *Client) FetchModels(region Region) ([]ModelInfo, error) {
 	rt.modelMu.Unlock()
 
 	if hasCache && len(entry.models) > 0 {
-		if time.Since(entry.fetchedAt) < modelCacheTTL {
+		if time.Since(entry.fetchedAt) < modelCacheTTL && !entry.fetchedAt.Before(core.CatalogRateCutoff(c.opts.Context)) {
 			return rt.filterBlockedModels(region, entry.models), nil
 		}
 		// Do not retry repeatedly, but also do not report the expired cache as live.

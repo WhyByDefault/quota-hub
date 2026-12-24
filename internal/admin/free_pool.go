@@ -29,6 +29,7 @@ type freePoolCatalog struct {
 	revision    uint64
 	paused      bool
 	resumedAt   time.Time
+	failedAt    map[string]time.Time
 	targets     map[string][]freePoolTarget
 	live        map[catalogRateScope]map[string]string
 	invalidated map[string]map[string]time.Time
@@ -47,6 +48,7 @@ func (c *Catalog) PauseFreePoolEvidence() func() {
 	c.freePools.paused = true
 	c.freePools.revision++
 	clear(c.freePools.live)
+	clear(c.freePools.failedAt)
 	clear(c.freePools.invalidated)
 	c.mu.Unlock()
 	return func() {
@@ -105,7 +107,7 @@ func (c *Catalog) reloadFreePoolsLocked() {
 	if c.store != nil && !sameFreeTargets(previous, targets) {
 		// 新标记的池先用已有的同进程目录证据建立审计基线。
 		for scope, rates := range c.freePools.live {
-			c.emitFreePoolAlerts(c.recordFreeRatesLocked(scope, rates))
+			c.emitFreePoolAlerts(c.recordFreeRatesLocked(scope, rates, time.Time{}))
 		}
 	}
 }
@@ -130,6 +132,18 @@ func (c *Catalog) freeAliasLocked(requested string) string {
 	return ""
 }
 
+// hasFreePoolVendorLocked 是 hasFreePoolVendor 的写锁版本（调用方持有 c.mu）。
+func (c *Catalog) hasFreePoolVendorLocked(vendor string) bool {
+	for _, targets := range c.freePools.targets {
+		for _, target := range targets {
+			if target.vendor == vendor {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (c *Catalog) HasFreePools() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -139,14 +153,7 @@ func (c *Catalog) HasFreePools() bool {
 func (c *Catalog) hasFreePoolVendor(vendor string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	for _, targets := range c.freePools.targets {
-		for _, target := range targets {
-			if target.vendor == vendor {
-				return true
-			}
-		}
-	}
-	return false
+	return c.hasFreePoolVendorLocked(vendor)
 }
 
 func (c *Catalog) FreeAlias(requested string) string {
@@ -253,12 +260,23 @@ func (c *Catalog) withCatalogProbe(ctx context.Context, vendor, account string,
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	revision := c.freePoolRevision()
+	c.mu.RLock()
+	revision := c.freePools.revision
+	cutoff := c.freeRateCutoffLocked(vendor)
+	c.mu.RUnlock()
+	ctx = core.WithCatalogRateCutoff(ctx, cutoff)
 	ctx, observation := core.CollectCatalogRates(ctx)
 	models, err := fetch(ctx)
 	if err == nil {
-		c.commitCatalog(vendor, account, models, observation(), revision)
-	} else if !errors.Is(ctx.Err(), context.Canceled) && c.HasFreePools() {
+		observed := observation()
+		if !c.commitCatalog(vendor, account, models, observed, revision) {
+			// 本轮目录没有给出可用于取证的倍率证据（未上报、账号不明或目录回退）：
+			// 只撤销资格，不算一次计费观察。
+			c.invalidateFreeRates(vendor, account, revision)
+		}
+	} else if !errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, context.Canceled) {
+		// 超时、5xx 与网络抖动只撤销当前免费资格：不写审计、不发计费变动告警，
+		// 持久化的最后一次成功观察留作后续比较基线。
 		c.invalidateFreeRates(vendor, account, revision)
 	}
 	return models, err
@@ -278,13 +296,15 @@ func (c *Catalog) ProbeForAuth(ctx context.Context, vendor core.Vendor, credenti
 	return models, err
 }
 
-func (c *Catalog) commitCatalog(vendor, account string, models []pluginapi.ModelInfo, observed core.CatalogRates, revision uint64) {
+// commitCatalog 发布目录缓存与本轮倍率证据，返回本轮证据是否已处理
+// （记录了一次可用观察，或已按目录回退撤销资格）。未处理时由探测侧撤销资格。
+func (c *Catalog) commitCatalog(vendor, account string, models []pluginapi.ModelInfo, observed core.CatalogRates, revision uint64) bool {
 	var credits map[string]string
 	if len(models) != 0 {
 		credits = c.creditsFromProvider(vendor)
 	}
 	c.mu.Lock()
-	if len(models) != 0 {
+	if len(models) != 0 && (!observed.Unavailable || len(c.cached[vendor].models) == 0) {
 		c.cached[vendor] = cachedVendor{models: slices.Clone(models), credits: credits, fetchedAt: time.Now()}
 	}
 	if observed.FileID != "" {
@@ -294,32 +314,57 @@ func (c *Catalog) commitCatalog(vendor, account string, models []pluginapi.Model
 		account = ""
 	}
 	var alerts []state.FreePoolChange
-	if revision == c.freePools.revision && !c.freePools.paused && (account != "" || observed.Scope == "vendor") {
-		alerts = c.observeFreeRatesLocked(catalogRateScope{vendor, account}, observed.Rates, observed.ObservedAt)
+	handled := false
+	if revision == c.freePools.revision && !c.freePools.paused {
+		switch {
+		case observed.Unavailable:
+			// 目录回退（旧缓存、过期条目）不是一次新的计费观察：只撤销资格。
+			c.invalidateFreeRatesLocked(vendor, account)
+			handled = true
+		case observed.Scope != "" && (account != "" || observed.Scope == "vendor"):
+			alerts = c.observeFreeRatesLocked(catalogRateScope{vendor, account}, observed.Rates, observed.ObservedAt)
+			handled = true
+		}
 	}
 	c.mu.Unlock()
 	c.emitFreePoolAlerts(alerts)
+	return handled
 }
 
 func (c *Catalog) invalidateFreeRates(vendor, account string, revision uint64) {
 	c.mu.Lock()
-	if revision != c.freePools.revision || c.freePools.paused {
-		c.mu.Unlock()
+	defer c.mu.Unlock()
+	if revision == c.freePools.revision && !c.freePools.paused {
+		c.invalidateFreeRatesLocked(vendor, account)
+	}
+}
+
+func (c *Catalog) invalidateFreeRatesLocked(vendor, account string) {
+	if !c.hasFreePoolVendorLocked(vendor) {
+		// 非纯免费供应商的探测失败不影响任何池：不动证据，也不改变它的目录缓存策略。
 		return
 	}
-	var scopes []catalogRateScope
 	for scope := range c.freePools.live {
 		if scope.vendor == vendor && (account == "" || scope.account == "" || scope.account == account) {
-			scopes = append(scopes, scope)
-			c.freePools.live[scope] = nil
+			delete(c.freePools.live, scope)
 		}
 	}
-	var alerts []state.FreePoolChange
-	for _, scope := range scopes {
-		alerts = append(alerts, c.recordFreeRatesLocked(scope, nil)...)
+	// 失败期间拒绝复用旧倍率，保留最后一次成功观察作为计费变更的比较基线。
+	c.freePools.failedAt[vendor] = time.Now()
+}
+
+// freeRateCutoffLocked 返回该供应商可接受的证据观察时刻下限。
+//
+// 非纯免费供应商返回零值：它们的目录缓存与取证策略保持原样。
+func (c *Catalog) freeRateCutoffLocked(vendor string) time.Time {
+	if !c.hasFreePoolVendorLocked(vendor) {
+		return time.Time{}
 	}
-	c.mu.Unlock()
-	c.emitFreePoolAlerts(alerts)
+	failedAt := c.freePools.failedAt[vendor]
+	if failedAt.After(c.freePools.resumedAt) {
+		return failedAt
+	}
+	return c.freePools.resumedAt
 }
 
 func (c *Catalog) emitFreePoolAlerts(alerts []state.FreePoolChange) {
@@ -335,9 +380,12 @@ func (c *Catalog) observeFreeRatesLocked(scope catalogRateScope, rates map[strin
 	if observedAt.IsZero() {
 		observedAt = time.Now()
 	}
+	if observedAt.Before(c.freeRateCutoffLocked(scope.vendor)) {
+		return nil
+	}
 	invalidated := c.freePools.invalidated[scope.vendor]
 	for model, rate := range rates {
-		if observedAt.Before(c.freePools.resumedAt) || observedAt.Before(invalidated[model]) {
+		if observedAt.Before(invalidated[model]) {
 			delete(rates, model)
 			continue
 		}
@@ -355,10 +403,10 @@ func (c *Catalog) observeFreeRatesLocked(scope catalogRateScope, rates map[strin
 		}
 	}
 	c.freePools.live[scope] = rates
-	return c.recordFreeRatesLocked(scope, rates)
+	return c.recordFreeRatesLocked(scope, rates, observedAt)
 }
 
-func (c *Catalog) recordFreeRatesLocked(scope catalogRateScope, rates map[string]string) []state.FreePoolChange {
+func (c *Catalog) recordFreeRatesLocked(scope catalogRateScope, rates map[string]string, observedAt time.Time) []state.FreePoolChange {
 	if c.store == nil || len(c.freePools.targets) == 0 {
 		return nil
 	}
@@ -378,8 +426,12 @@ func (c *Catalog) recordFreeRatesLocked(scope catalogRateScope, rates map[string
 	var audit, alerts []state.FreePoolChange
 	now := c.freePools.now().UTC()
 	for _, model := range slices.Sorted(maps.Keys(byModel)) {
-		key := scope.vendor + ":" + scope.account + ":" + strings.ToLower(model)
-		rate := rates[strings.ToLower(model)]
+		modelKey := strings.ToLower(model)
+		if !observedAt.IsZero() && observedAt.Before(c.freePools.invalidated[scope.vendor][modelKey]) {
+			continue
+		}
+		key := scope.vendor + ":" + scope.account + ":" + modelKey
+		rate := rates[modelKey]
 		prior, exists := last[key]
 		if exists && rate == prior.Rate {
 			continue
@@ -418,7 +470,7 @@ func (c *Catalog) recordFreeRatesLocked(scope catalogRateScope, rates map[string
 				current.FreePoolRates = make(map[string]state.FreePoolRate)
 			}
 			maps.Copy(current.FreePoolRates, changed)
-			current.FreePoolAudit = append(current.FreePoolAudit, audit...)
+			current.AppendFreePoolAudit(audit)
 		})
 	}
 	return alerts

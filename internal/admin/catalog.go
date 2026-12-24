@@ -100,7 +100,7 @@ func NewCatalog(store *state.Store, registry *core.Registry) *Catalog {
 		probeAt:   map[string]time.Time{},
 		sweeps:    map[string]*probeSweep{},
 		probeSem:  make(chan struct{}, modelSweepConcurrency),
-		freePools: freePoolCatalog{live: make(map[catalogRateScope]map[string]string), probes: make(map[string]chan struct{}), invalidated: make(map[string]map[string]time.Time), now: time.Now},
+		freePools: freePoolCatalog{live: make(map[catalogRateScope]map[string]string), probes: make(map[string]chan struct{}), invalidated: make(map[string]map[string]time.Time), failedAt: make(map[string]time.Time), now: time.Now},
 	}
 }
 

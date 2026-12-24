@@ -6,6 +6,18 @@ import (
 	"time"
 )
 
+// FreePoolAuditRetention 是 state.json 保留的最近计费事件数。
+const FreePoolAuditRetention = 500
+
+func (s *State) AppendFreePoolAudit(events []FreePoolChange) {
+	if len(events) >= FreePoolAuditRetention {
+		s.FreePoolAudit = slices.Clone(events[len(events)-FreePoolAuditRetention:])
+		return
+	}
+	overflow := max(0, len(s.FreePoolAudit)+len(events)-FreePoolAuditRetention)
+	s.FreePoolAudit = append(slices.Delete(s.FreePoolAudit, 0, overflow), events...)
+}
+
 // FreePoolRate 是用于审计及跨重启去重的最后一次目录观察。
 type FreePoolRate struct {
 	VendorID  string    `json:"vendor_id"`
