@@ -1,0 +1,156 @@
+  // 成员清单按需读取。访问凭证只保留在本次响应和一次性展示框中。
+  var memberPanel = document.getElementById("memberPanel");
+  var memberStatus = document.getElementById("memberStatus");
+  var memberName = document.getElementById("memberName");
+  var memberList = document.getElementById("memberList");
+  var memberSecret = document.getElementById("memberSecret");
+  var memberKey = document.getElementById("memberKey");
+  var memberRefresh = document.getElementById("memberRefresh");
+  var memberInviteButton = document.getElementById("memberInviteButton");
+  var memberBusy = false;
+  var memberLoaded = false;
+
+  function hideMemberKey() {
+    memberKey.value = "";
+    memberSecret.hidden = true;
+  }
+
+  function updateMemberControls() {
+    memberName.disabled = memberInviteButton.disabled = memberBusy || !memberLoaded;
+    memberRefresh.disabled = memberBusy;
+    memberList.querySelectorAll("button").forEach(function (button) {
+      button.disabled = memberBusy || !memberLoaded;
+    });
+  }
+
+  function resetMemberPanel() {
+    hideMemberKey();
+    memberLoaded = false;
+    memberList.replaceChildren();
+    memberStatus.textContent = t("请先验证管理密钥");
+    updateMemberControls();
+  }
+
+  function memberAction(row, label, run, danger) {
+    var button = el("button", t(label), danger ? "act danger" : "act");
+    button.type = "button";
+    button.addEventListener("click", run);
+    row.appendChild(button);
+  }
+
+  function renderMembers(members) {
+    memberList.replaceChildren();
+    if (!members.length) {
+      memberList.appendChild(el("p", t("暂无成员，可先邀请一位成员。"), "muted"));
+      return;
+    }
+    var table = el("table");
+    var headings = table.createTHead().insertRow();
+    ["成员显示名", "成员 ID", "访问状态", "成员操作"].forEach(function (label) {
+      var heading = el("th", t(label));
+      heading.scope = "col";
+      headings.appendChild(heading);
+    });
+    var rows = table.createTBody();
+    members.forEach(function (member) {
+      var row = rows.insertRow();
+      row.insertCell().textContent = member.display_name;
+      row.insertCell().appendChild(el("code", member.id));
+      var status = { active: "已启用", disabled: "已禁用", revoked: "已撤销" };
+      row.insertCell().textContent = t(status[member.status] || member.status);
+      var actions = el("div", null, "row");
+      row.insertCell().appendChild(actions);
+      if (member.status === "revoked") return;
+      var active = member.status === "active";
+      memberAction(actions, active ? "禁用访问" : "恢复访问", function () {
+        changeMember(function () {
+          return api("POST", "/members/status", { id: member.id, status: active ? "disabled" : "active" });
+        });
+      });
+      memberAction(actions, "重新签发", function () {
+        if (!window.confirm(t("重新签发会让旧凭证立即失效，确定继续？"))) return;
+        changeMember(function () { return api("POST", "/members/rotate", { id: member.id }); });
+      });
+      memberAction(actions, "撤销访问", function () {
+        if (!window.confirm(t("撤销后该成员无法恢复访问，确定继续？"))) return;
+        changeMember(function () {
+          return api("POST", "/members/status", { id: member.id, status: "revoked" });
+        });
+      }, true);
+    });
+    memberList.appendChild(table);
+  }
+
+  function fetchMembers() {
+    return api("GET", "/members").then(function (data) {
+      if (!data) return;
+      renderMembers(data.members);
+      memberLoaded = true;
+    }, function (err) {
+      memberLoaded = false;
+      memberList.replaceChildren();
+      memberStatus.textContent = t(err.message);
+    });
+  }
+
+  function finishMemberRequest() {
+    memberBusy = false;
+    updateMemberControls();
+  }
+
+  function loadMembers() {
+    if (memberBusy) return;
+    if (!authReady) {
+      resetMemberPanel();
+      return;
+    }
+    memberBusy = true;
+    updateMemberControls();
+    memberStatus.textContent = t("正在读取成员…");
+    fetchMembers().then(function () {
+      if (memberLoaded) memberStatus.textContent = "";
+    }).finally(finishMemberRequest);
+  }
+
+  function changeMember(send, onSuccess) {
+    if (memberBusy || !memberLoaded || !authReady) return;
+    hideMemberKey();
+    memberBusy = true;
+    updateMemberControls();
+    memberStatus.textContent = "";
+    send().then(function (data) {
+      if (!data) return;
+      if (onSuccess) onSuccess();
+      if (data.api_key && memberPanel.open) {
+        memberKey.value = data.api_key;
+        memberSecret.hidden = false;
+      }
+      memberStatus.textContent = t(data.api_key ? "已签发访问凭证" : "成员状态已更新");
+      return fetchMembers();
+    }, function (err) {
+      memberStatus.textContent = t(err.message);
+      if (err.status === 404 || err.status === 409) return fetchMembers();
+    }).finally(finishMemberRequest);
+  }
+
+  document.getElementById("memberInvite").addEventListener("submit", function (event) {
+    event.preventDefault();
+    changeMember(function () { return api("POST", "/members", { display_name: memberName.value.trim() }); },
+      function () { memberName.value = ""; });
+  });
+  memberPanel.addEventListener("toggle", function () {
+    if (memberPanel.open) loadMembers();
+    else hideMemberKey();
+  });
+  window.addEventListener("pagehide", hideMemberKey);
+  memberRefresh.addEventListener("click", loadMembers);
+  document.getElementById("memberDismiss").addEventListener("click", function () {
+    hideMemberKey();
+    memberRefresh.focus();
+  });
+  document.getElementById("memberCopy").addEventListener("click", function () {
+    if (!navigator.clipboard) { memberKey.select(); return; }
+    navigator.clipboard.writeText(memberKey.value).then(function () {
+      memberStatus.textContent = t("已复制成员访问凭证");
+    }, function () { memberKey.select(); });
+  });

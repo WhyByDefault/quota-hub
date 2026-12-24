@@ -13,6 +13,8 @@ dist/
 auths/
 state.json
 state.json.bak
+members.json
+.members.json.tmp-*
 state.json.profile-*.bak
 .state.json*.tmp-*
 models.json

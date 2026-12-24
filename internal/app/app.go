@@ -40,9 +40,10 @@ type App struct {
 	registry *core.Registry
 	logins   *auth.SessionRegistry
 
-	cfg    atomic.Pointer[admin.PluginConfig]
-	store  *state.Store
-	models *admin.Catalog
+	cfg     atomic.Pointer[admin.PluginConfig]
+	store   *state.Store
+	models  *admin.Catalog
+	members state.MemberStore
 
 	machineSalt string
 

@@ -163,6 +163,10 @@ func (d adminDeps) MutateState(fn func(*state.State)) {
 }
 func (d adminDeps) Model() *admin.Catalog { return d.app.models }
 
+func (d adminDeps) Members() (*state.MemberStore, bool) {
+	return &d.app.members, supportsMemberAuth(d.app.hostSchema.Load())
+}
+
 func (d adminDeps) RefreshModels(ctx context.Context) (int, error) {
 	return d.app.refreshModelsFromUpstream(ctx)
 }

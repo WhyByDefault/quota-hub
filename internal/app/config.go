@@ -72,6 +72,11 @@ func (a *App) ApplyConfig(cfg pluginConfig) error {
 		return errSalt
 	}
 	a.machineSalt = salt
+	if cfg.MembersEnabled {
+		if err := a.members.Configure(cfg.StateDir); err != nil {
+			logger.Error("成员状态加载失败，成员认证与管理暂不可用")
+		}
+	}
 	a.storeConfig(cfg)
 	a.models.Configure(admin.ModelSettings{
 		EnabledRealms:    cfg.EnabledRealms,

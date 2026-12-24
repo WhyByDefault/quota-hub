@@ -70,6 +70,7 @@ type Deps interface {
 	State() state.State
 	MutateState(func(*state.State))
 	Model() *Catalog
+	Members() (*state.MemberStore, bool)
 	RefreshModels(ctx context.Context) (int, error)
 	// SendLoginSMS 发送短信验证码（vendorID 定位实现 SMSLoginProvider 的实例）。
 	SendLoginSMS(ctx context.Context, vendorID, phone string) (sessionKey string, err error)
@@ -129,6 +130,10 @@ func (s *Service) managementRoutes(prefix string) []pluginapi.ManagementRoute {
 		{Method: "GET", Path: prefix + "/clients/export", Description: "导出启用模型别名的客户端配置。"},
 		{Method: "GET", Path: prefix + "/doctor", Description: "只读检查凭证、模型池和配置。"},
 		{Method: "GET", Path: prefix + "/summary", Description: "账号、签到、额度趋势与别名调用汇总。"},
+		{Method: "GET", Path: prefix + "/members", Description: "查看成员与访问状态。"},
+		{Method: "POST", Path: prefix + "/members", Description: "邀请成员并签发访问凭证。"},
+		{Method: "POST", Path: prefix + "/members/status", Description: "变更成员访问状态。"},
+		{Method: "POST", Path: prefix + "/members/rotate", Description: "重新签发成员访问凭证。"},
 		{Method: "GET", Path: prefix + "/status", Description: "账号、额度与任务状态概览。"},
 		{Method: "GET", Path: prefix + "/vendors", Description: "列出已启用的供应商（供添加账号下拉与分组展示）。"},
 		{Method: "POST", Path: prefix + "/checkin", Description: "对指定或全部账号执行签到。"},
@@ -190,6 +195,19 @@ func (s *Service) Handle(request []byte) ([]byte, error) {
 
 	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, "/summary"):
 		return core.OKEnvelope(s.summaryResponse(rpc))
+
+	// 成员路由只注册在 CPA 管理 API 下，由宿主先校验管理密钥。
+	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, "/members"):
+		return core.OKEnvelope(s.handleMembers(rpc, "list"))
+
+	case method == http.MethodPost && matchesManagementPath(rpc.Path, id.ID, "/members"):
+		return core.OKEnvelope(s.handleMembers(rpc, "invite"))
+
+	case method == http.MethodPost && matchesManagementPath(rpc.Path, id.ID, "/members/status"):
+		return core.OKEnvelope(s.handleMembers(rpc, "status"))
+
+	case method == http.MethodPost && matchesManagementPath(rpc.Path, id.ID, "/members/rotate"):
+		return core.OKEnvelope(s.handleMembers(rpc, "rotate"))
 
 	case method == http.MethodGet && matchesManagementPath(rpc.Path, id.ID, "/status"):
 		return core.OKEnvelope(JSONResponse(http.StatusOK, s.buildStatusPayload(rpc)))

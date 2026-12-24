@@ -12,6 +12,8 @@ coverage.out
 cpa-management-key
 auths/
 **/state.json
+**/members.json
+**/.members.json.tmp-*
 **/models.json
 **/machine_salt
 *.db
