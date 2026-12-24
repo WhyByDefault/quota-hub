@@ -233,7 +233,7 @@ func (v *adapter) Execute(ctx context.Context, cred *core.Credential, req *core.
 	// 复用 bridge 的 chat-completions 组装逻辑，但把结果写进内存而不是
 	// http.ResponseWriter——插件侧不做 HTTP 响应，只产出载荷。
 	recorder := newPayloadRecorder()
-	if errRun := RunChatCompletions(b, req.Payload, recorder); errRun != nil {
+	if errRun := RunChatCompletions(ctx, b, req.Payload, recorder); errRun != nil {
 		return nil, errRun
 	}
 	return &pluginapi.ExecutorResponse{

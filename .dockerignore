@@ -32,3 +32,6 @@ secrets*
 *.dylib
 *.dll
 *.log
+
+# Go builder 只消费 internal/admin 下已校验的嵌入资源。
+web/

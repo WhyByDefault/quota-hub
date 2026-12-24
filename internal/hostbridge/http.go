@@ -53,6 +53,13 @@ type transport struct {
 	stream bool
 }
 
+type httpAdmissionKey struct{}
+
+// WithHTTPAdmission 在已取得桥接槽位时核对该请求是否仍可出站。
+func WithHTTPAdmission(ctx context.Context, admit func() error) context.Context {
+	return context.WithValue(ctx, httpAdmissionKey{}, admit)
+}
+
 // RoundTrip 实现 http.RoundTripper：把请求转成宿主 HTTP 桥调用。
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
@@ -339,7 +346,8 @@ func (b *streamBody) Close() error {
 	if strings.TrimSpace(b.streamID) == "" {
 		return nil
 	}
-	_, errCall := CallCtx(b.ctx, pluginabi.MethodHostHTTPStreamClose, rpcHostHTTPStreamCloseRequest{StreamID: b.streamID})
+	// 下游取消后仍需关闭宿主侧流。
+	_, errCall := Call(CallbackID(b.ctx), pluginabi.MethodHostHTTPStreamClose, rpcHostHTTPStreamCloseRequest{StreamID: b.streamID})
 	if errCall != nil {
 		errWrapped := fmt.Errorf("host http stream close: %w", errCall)
 		b.mu.Lock()

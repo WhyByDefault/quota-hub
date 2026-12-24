@@ -76,6 +76,8 @@ func (a *App) ApplyConfig(cfg pluginConfig) error {
 		if err := a.members.Configure(cfg.StateDir); err != nil {
 			logger.Error("成员状态加载失败，成员认证与管理暂不可用")
 		}
+	} else {
+		a.members.ClearSessions()
 	}
 	a.storeConfig(cfg)
 	a.models.Configure(admin.ModelSettings{

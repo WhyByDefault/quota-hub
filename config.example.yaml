@@ -53,6 +53,7 @@ plugins:
       cost_priority_routing: true
       image_aware_routing: true
       # 成员认证需 CPA v8.1.27。成员凭证由插件管理，请保留上面的独立 CPA API Key。
+      # 开启后可从 /v0/resource/plugins/freetier/connect 登录。请把地址和成员 Key 分开交付。
       members_enabled: false
       state_dir: "/data/freetier"
       log_level: "info"

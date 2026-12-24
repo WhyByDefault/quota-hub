@@ -69,6 +69,27 @@ jobs:
       - name: 成员宿主离线回归
         run: ./tests/e2e/members_http.sh
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.24.0'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 按锁文件准备前端构建依赖
+        working-directory: web
+        run: npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
+
+      - name: 前端类型检查、单测与嵌入产物比对
+        working-directory: web
+        env:
+          npm_config_offline: 'true'
+        run: |
+          npm run lint
+          npm test
+          npm run build
+          git diff --exit-code --stat -- ../internal/admin/memberweb
+          test -z "$(git status --porcelain --untracked-files=all -- ../internal/admin/memberweb)"
+
   build:
     name: 构建 ${{ matrix.goos }}/${{ matrix.goarch }}
     needs: test

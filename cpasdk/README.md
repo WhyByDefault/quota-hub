@@ -13,9 +13,9 @@ v8.1.27 把契约升到 13，新增能力包括：
 - schema 13：响应拦截器与流式分片拦截器可选择不接收重复的大请求体
 - `supports_decisions` 模型元数据和执行器用量测量值（`UsageMeasurement`）
 
-本插件未声明 compaction、openai-decisions 或请求体省略能力，因此这些新能力只同步
-契约类型、不改变运行行为；`UsageMeasurements` 可供后续报告上游真实计费使用。
-schema 协商为 `min(宿主版本, 13)`，老宿主照旧按其版本降级。
+开启成员功能（`members_enabled`）需要 CPA v8.1.27（Schema 13）或兼容版本。
+插件声明 `ResponseInterceptorOmitRequestBodies`，成员模型清单拦截只读取身份和目录数据。
+契约协商为 `min(宿主版本, 13)`。`UsageMeasurements` 可供后续报告上游真实计费使用。
 
 v8.1.4 起 `Capabilities` 多了一个 `ExecutorAuthProviders []string`（宿主把 Home 选中的
 凭证透传给插件 Executor，见宿主 `internal/pluginhost/executor_route.go`）。本插件的凭证
@@ -47,12 +47,15 @@ v8.1.4 起 `Capabilities` 多了一个 `ExecutorAuthProviders []string`（宿主
 `plugin.reconfigure` 里送的 `schema_version` 降级，跨版本分发同一份 `.so` 才不会
 在老宿主上直接加载失败。
 
-启用图片路由（`image_aware_routing`）时，插件声明 `request_interceptor_omit_body_after`。
-选凭证前的拦截器需要读取请求体来识别图片，选凭证后只需清除内部标记头。
-Schema v7 及以上宿主会在后置拦截时省略请求体，旧版宿主会忽略该声明。
+启用图片路由（`image_aware_routing`）或成员功能时，插件声明
+`request_interceptor_omit_body_after`。后置拦截清除图片内部标记，并在开启成员功能时
+按宿主 scope、原始成员 Key、模型授权和凭证归属复核访问。Schema 7 起宿主支持该省略声明。
+仅开启成员功能时也省略前置拦截请求体，开启图片路由时前置拦截读取请求体识别图片。
+成员鉴权读取协议转换前的请求体，拒绝有歧义的模型字段。执行器复核原始和翻译后的
+请求体，并将出站模型固定为本次授权所选凭证上的官方模型。
 
 插件未声明 v8 裸 body 补丁、v9 多供应商模型、v10 多 auth 标识、
-v11 scheduler 取消通知、v12 compaction 和 v13 响应拦截与流式响应头初始化时的请求体省略。
+v11 scheduler 取消通知、v12 compaction、openai-decisions 或流式响应头初始化时的请求体省略。
 插件在执行请求前按供应商还原模型别名。新增声明前请核对
 `internal/app/schema_negotiation_test.go` 中的能力与方法一致性用例。
 

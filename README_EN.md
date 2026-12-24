@@ -177,20 +177,32 @@ On CPA v8.1.27 or a compatible version, set `plugins.configs.freetier.members_en
 - Invite members by unique display name. Leading and trailing whitespace and case differences are ignored. Each instance keeps up to 200 records, including revoked members.
 - The key is shown once when issued. Share it through a secure channel. Use `Authorization: Bearer <member key>`, `X-Api-Key`, or `X-Goog-Api-Key` on CPA's authenticated model routes. Keep member keys out of `access.api-keys` and URLs.
 - Disabling blocks new requests and can be reversed. Revocation is permanent. Reissuing invalidates the old key immediately and preserves the member ID and CPA `CallerScope`. CPA rejects inactive keys before routing, and the plugin rechecks member status on routes that support interception. In-flight requests that passed the applicable checks can finish.
-- Member identities, statuses and key digests live in `<state_dir>/members.json`. Keep the current state directory. Restoring an older snapshot may restore its access decisions.
+- Member identities, statuses, model grants and key digests live in `<state_dir>/members.json`. Keep the current state directory. Restoring an older snapshot may restore its access decisions.
 
 The following routes require CPA management authentication and return JSON with `Cache-Control: no-store`. The prefix is `/v0/management/plugins/freetier`.
 
 | Method and path | Request and result |
 | --- | --- |
-| `GET /members` | Returns a `members` array with `id`, `display_name` and `status` |
-| `POST /members` | Send `{"display_name":"Engineering on-call"}` and receive 201, `member` and the one-time `api_key` |
+| `GET /members` | Returns a `members` array with `id`, `display_name`, `status` and optional `allowed_models` |
+| `POST /members` | Send `{"display_name":"Engineering on-call","allowed_models":["ds-v4.1-flash"]}` and receive 201, `member` and the one-time `api_key` |
 | `POST /members/status` | Send `id` and `status` (`active`, `disabled` or `revoked`) and receive the updated `member` |
-| `POST /members/rotate` | Send `id` and receive `member` and the one-time `api_key` |
+| `POST /members/rotate` | Send `id` and optional `allowed_models` and receive `member` and the one-time `api_key` |
 
-An empty list returns `{"members":[]}`. A duplicate invitation or action on a revoked member returns 409. A missing member returns 404. Member management and member authentication fail when the state file is unavailable.
+Invitations and rotations accept an optional `allowed_models` array of up to 128 unique public model IDs (including aliases), up to 256 bytes per ID. Requests are limited to 4096 bytes. Old records and omitted grants allow all enabled models from this plugin. An empty array grants none. A nonempty array restricts access to the listed IDs. Null, unknown and duplicate fields are rejected. **Omitting the grant on API key rotation restores access to all enabled models.** Resubmit the list to keep it. The management console preselects the current grant and applies changes on reissue.
 
-With `eceasy/cli-proxy-api:v8.1.27` and `golang:1.26.10` cached locally, run `./tests/e2e/members_http.sh` to check management authentication, key rotation, revocation and restart. CI prepares the images before running the isolated test. The test publishes no ports and uses a loopback upstream inside the container.
+An empty list returns `{"members":[]}`. A duplicate invitation or action on a revoked member returns 409. A missing member returns 404. Member management and member authentication fail when the state file is unavailable. Disable member access before downgrading to an older plugin that would ignore the model grants.
+
+### 8. Member client setup
+
+1. Enable member access, then share the member workspace link from the Members panel separately from the one-time key. Use a trusted HTTPS origin or a loopback address for local development. Never put keys in links.
+2. Open `/v0/resource/plugins/freetier/connect` and sign in with your member key. The in-memory session lasts 15 minutes in this tab. Reloading, signing out, key rotation and CPA restarts require a new sign-in. Disabling or revoking access blocks subsequent requests.
+3. Select **Get started** on Overview or choose a model in the catalog. Client setup shows your deployment’s `/v1` address. Only assigned, registered models with an enabled `freetier` credential and an enabled catalog entry appear. Use exportable IDs without whitespace, control characters, commas or braces. If none appear, ask the administrator to assign or enable a model and refresh.
+4. Check the address and model before copying or downloading. OpenCode 2.x, cc-switch and the direct API script reference your local `QUOTA_HUB_KEY` environment variable. Enter the key locally in Cherry Studio or Magpie. Exports contain no member key.
+5. Copy the minimal request from **Verify a request**. Set `QUOTA_HUB_KEY` in your local shell and check the base URL and selected model. Run the request and select **I verified the connection** after you receive HTTP 200. The workspace shows an example response and troubleshooting for 401, 404, 429, and connection failures. This version provides a manual example. Automatic verification will return when CPA can disable redirects. [Issue #25](https://github.com/WhyByDefault/quota-hub/issues/25)
+
+Member keys see only authorized models in `GET /v1/models` and model detail responses. Model checks cover Chat Completions, Completions, Messages, Responses, Codex Responses and Gemini generation and counting. Member keys are denied on other endpoints, including WebSockets and other catalogs. Native proxy keys retain CPA behavior. Workspace sessions cannot be used as proxy keys. Personal usage and call history are unavailable. The plugin embeds the [workspace build](web/README.md) and requires no Node.js installation at runtime.
+
+With `eceasy/cli-proxy-api:v8.1.27` and `golang:1.26.10` cached locally, run `./tests/e2e/members_http.sh` to check management authentication, model scope, client setup, rejection before upstream execution, rotation, revocation and restart. CI prepares the images before running the isolated test. The test publishes no ports and uses a loopback upstream inside the container.
 
 ## Configuration
 
@@ -207,7 +219,7 @@ The following common settings can be configured under `plugins.configs.freetier`
 | `disabled_models` | string / list | empty | Disabled model list (`vendor:model` or bare name, merged with console checkboxes) |
 | `cost_priority_routing` | bool | `true` | In a shared model pool, prefer known free channels, then unknown rates, then known positive rates in ascending order. CLIProxyAPI balances channels within a tier and controls retries. |
 | `image_aware_routing` | bool | `true` | For image requests, require declared image support on freetier channels. A freetier pool with no available image channel returns HTTP 400 (`image_input_unsupported`). |
-| `members_enabled` | bool | `false` | Registers the member auth provider and enables member management (CPA v8.1.27 or compatible). |
+| `members_enabled` | bool | `false` | Enables member authentication, management and the member workspace (CPA v8.1.27 or compatible). |
 | `extra_models` | string | empty | Additional model names to register (comma-separated) |
 | `state_dir` | string | `~/.freetier-plugin` | State and cache directory (explicit configuration wins; when unset, falls back in order to env `FREETIER2API_PLUGIN_HOME`, `~/.cli-proxy-api/freetier` (if `~/.cli-proxy-api` exists), and `~/.freetier-plugin`; if the user home directory is unavailable, falls back to `.freetier-plugin` under the system temp directory) |
 | `log_level` | string | `info` | Log level: `debug` / `info` / `error` |
@@ -234,6 +246,7 @@ The following common settings can be configured under `plugins.configs.freetier`
 ## Project Architecture
 
 ```text
+web/                      React + TypeScript member workspace built with Vite into internal/admin/memberweb/
 package main / cgo        C ABI entry (main.go / cgo.go)
   └─ internal/app         composition root and ABI adapter (lifecycle, RPC dispatch, five capability groups)
        ├─ internal/admin    management API: HTTP routing/response + global config + model catalog + console page

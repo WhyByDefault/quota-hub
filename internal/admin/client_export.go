@@ -1,20 +1,22 @@
 package admin
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"net/url"
 	"slices"
 	"strings"
-	"unicode"
 
 	"freetier2api-plugin/cpasdk/pluginapi"
+	"freetier2api-plugin/internal/core"
 	"freetier2api-plugin/internal/hostbridge"
 )
 
 const (
 	clientBaseURL        = "http://127.0.0.1:8317/v1"
 	clientKeyPlaceholder = "REPLACE_WITH_CPA_API_KEY"
+	openCodePackage      = "@opencode/ai/providers/openai-compatible"
 )
 
 type clientSnippet struct {
@@ -53,7 +55,7 @@ func (s *Service) handleClientExport(req pluginapi.ManagementRequest) pluginapi.
 func buildClientExport(models []string) clientExport {
 	out := clientExport{SchemaVersion: diagnosticsSchema, BaseURL: clientBaseURL, APIKeyPlaceholder: clientKeyPlaceholder, Models: []string{}, Clients: []clientSnippet{}}
 	for _, model := range models {
-		if clientAliasSafe(model) {
+		if core.ClientAliasSafe(model) {
 			out.Models = append(out.Models, model)
 		}
 	}
@@ -62,13 +64,10 @@ func buildClientExport(models []string) clientExport {
 	if len(models) == 0 {
 		return out
 	}
-	modelMap := map[string]map[string]string{}
-	for _, model := range models {
-		modelMap[model] = map[string]string{"name": model}
-	}
+	modelMap := orderedModels(slices.Compact(slices.Sorted(slices.Values(models))))
 	openCode, _ := json.MarshalIndent(map[string]any{
 		"providers": map[string]any{"quota-hub": map[string]any{
-			"name": "quota-hub", "package": "@opencode/ai/providers/openai-compatible",
+			"name": "quota-hub", "package": openCodePackage,
 			"env": []string{"CPA_API_KEY"}, "settings": map[string]string{"baseURL": clientBaseURL},
 			"models": modelMap,
 		}},
@@ -92,9 +91,22 @@ func buildClientExport(models []string) clientExport {
 	return out
 }
 
-// clientAliasSafe 拒绝客户端会解释成变量或文件引用的花括号，以及模型列表分隔符。
-func clientAliasSafe(alias string) bool {
-	return alias != "" && !strings.ContainsAny(alias, ",{}") && strings.IndexFunc(alias, func(char rune) bool {
-		return unicode.IsSpace(char) || unicode.IsControl(char)
-	}) < 0
+// encoding/json 默认按字典序输出 map，客户端需优先显示当前选中的模型。
+type orderedModels []string
+
+func (models orderedModels) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, id := range models {
+		if i != 0 {
+			buf.WriteByte(',')
+		}
+		name, _ := json.Marshal(id)
+		buf.Write(name)
+		buf.WriteString(`:{"name":`)
+		buf.Write(name)
+		buf.WriteByte('}')
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
 }

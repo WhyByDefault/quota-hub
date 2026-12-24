@@ -308,9 +308,13 @@ input.aliasinput:focus { outline: none; border-color: var(--accent); box-shadow:
 .editable:hover .editableedit { color: var(--accent); }
 
 #models { overflow-x: auto; }
+body:not(.admin-authorized) main > section, body:not(.admin-authorized) main > .modal { display: none !important; }
 #memberList { overflow-x: auto; }
 #memberInvite { margin-top: 12px; }
 #memberList code { overflow-wrap: anywhere; }
+.member-grant { display: flex; flex-direction: column; gap: 6px; min-width: 160px; max-width: 100%; }
+.member-grant select, .member-grant input { width: 100%; }
+#memberGuide a { color: var(--accent); }
 #models table { min-width: 980px; }
 #models .col-check { width: 1%; text-align: center; padding-left: 8px; padding-right: 4px; }
 #models .col-status, #models .col-vendor { width: 1%; white-space: nowrap; }

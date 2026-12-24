@@ -43,6 +43,7 @@ import (
 	"sync"
 	"time"
 
+	"freetier2api-plugin/cpasdk/pluginabi"
 	"freetier2api-plugin/internal/logger"
 )
 
@@ -91,7 +92,15 @@ func current() (Caller, error) {
 // callbackID 为空表示后台任务（无请求作用域）。优先使用 CallCtx，
 // 让回调 ID 跟随 context 传递。
 func Call(callbackID, method string, payload any) (json.RawMessage, error) {
-	if errAcquire := acquire(); errAcquire != nil {
+	return CallCtx(WithCallbackID(context.Background(), callbackID), method, payload)
+}
+
+// CallCtx 让排队中的调用遵循取消信号。已进入 C 的普通调用仍须等宿主返回。
+func CallCtx(ctx context.Context, method string, payload any) (json.RawMessage, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if errAcquire := acquire(ctx); errAcquire != nil {
 		return nil, errAcquire
 	}
 	defer release()
@@ -99,28 +108,57 @@ func Call(callbackID, method string, payload any) (json.RawMessage, error) {
 	if errCaller != nil {
 		return nil, errCaller
 	}
-	return impl(callbackID, method, payload)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if method == pluginabi.MethodHostHTTPDo || method == pluginabi.MethodHostHTTPDoStream {
+		if admit, ok := ctx.Value(httpAdmissionKey{}).(func() error); ok {
+			if err := admit(); err != nil {
+				return nil, err
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return impl(CallbackID(ctx), method, payload)
 }
 
-// CallCtx 发起一次宿主回调，callback ID 从 context 取。
-func CallCtx(ctx context.Context, method string, payload any) (json.RawMessage, error) {
-	return Call(CallbackID(ctx), method, payload)
+// StartScopedWork 跟踪可能晚于管理 HTTP 响应结束的工作，供关闭时排空。
+func StartScopedWork(work func()) bool {
+	if !beginWork() {
+		return false
+	}
+	go func() {
+		defer inflightWG.Done()
+		work()
+	}()
+	return true
+}
+
+// 准入检查与 WaitGroup.Add 必须在同一把锁内完成。
+func beginWork() bool {
+	gateMu.Lock()
+	defer gateMu.Unlock()
+	if shuttingDown {
+		return false
+	}
+	inflightWG.Add(1)
+	return true
 }
 
 // acquire 申请一个宿主调用槽位。
-//
-// 准入检查与 WaitGroup.Add 必须在同一把锁内完成，否则 Wait 可能观察到
-// 零计数，导致关闭排空提前返回并在活跃栈上 dlclose。
-func acquire() error {
-	gateMu.Lock()
-	if shuttingDown {
-		gateMu.Unlock()
+func acquire(ctx context.Context) error {
+	if !beginWork() {
 		return errors.New("host callbacks unavailable: plugin is shutting down")
 	}
-	inflightWG.Add(1)
-	gateMu.Unlock()
-	gate <- struct{}{}
-	return nil
+	select {
+	case gate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		inflightWG.Done()
+		return ctx.Err()
+	}
 }
 
 func release() {
@@ -218,19 +256,16 @@ func MarshalPayload(callbackID string, payload any) ([]byte, error) {
 // DecodeEnvelope 解开宿主回调返回的信封，取出 result 部分。
 func DecodeEnvelope(raw []byte) (json.RawMessage, error) {
 	var env struct {
-		OK     bool            `json:"ok"`
-		Result json.RawMessage `json:"result,omitempty"`
-		Error  *struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error,omitempty"`
+		OK     bool             `json:"ok"`
+		Result json.RawMessage  `json:"result,omitempty"`
+		Error  *pluginabi.Error `json:"error,omitempty"`
 	}
 	if errUnmarshal := json.Unmarshal(raw, &env); errUnmarshal != nil {
 		return nil, fmt.Errorf("decode envelope: %w", errUnmarshal)
 	}
 	if !env.OK {
 		if env.Error != nil {
-			return nil, fmt.Errorf("%s: %s", env.Error.Code, env.Error.Message)
+			return nil, fmt.Errorf("%s: %w", env.Error.Code, env.Error)
 		}
 		return nil, fmt.Errorf("host callback failed")
 	}

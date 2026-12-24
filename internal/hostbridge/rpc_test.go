@@ -6,9 +6,14 @@ package hostbridge
 // 注入后的调用转发与并发计数。
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
+	"time"
+
+	"freetier2api-plugin/cpasdk/pluginabi"
 )
 
 func TestCallbackIDBinding(t *testing.T) {
@@ -30,6 +35,45 @@ func TestCallRequiresConfiguredCaller(t *testing.T) {
 	if _, errCall := Call("", "host.test", nil); !errors.Is(errCall, ErrNotConfigured) {
 		t.Fatalf("unconfigured call error = %v, want ErrNotConfigured", errCall)
 	}
+}
+
+func TestExpiredCatalogCallbackNeverDispatches(t *testing.T) {
+	var active sync.WaitGroup
+	active.Add(maxConcurrentCalls)
+	held := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	Configure(func(_ string, method string, _ any) (json.RawMessage, error) {
+		if method == pluginabi.MethodHostAuthModels {
+			t.Error("等待槽位时已到期的目录查询被派发")
+			return nil, nil
+		}
+		held <- struct{}{}
+		<-release
+		return nil, nil
+	})
+	t.Cleanup(func() { Configure(nil) })
+	for range maxConcurrentCalls {
+		go func() {
+			defer active.Done()
+			_, _ = Call("", "hold", nil)
+		}()
+	}
+	for range maxConcurrentCalls {
+		select {
+		case <-held:
+		case <-time.After(time.Second):
+			t.Fatal("未能占用桥接槽位")
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := CallCtx(ctx, pluginabi.MethodHostAuthModels, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("等待槽位应遵循调用截止时间，收到 %v", err)
+	}
+	once.Do(func() { close(release) })
+	active.Wait()
 }
 
 func TestCallForwardsAndCountsInflight(t *testing.T) {
