@@ -22,6 +22,8 @@ const (
 )
 
 type healthCheckRun struct {
+	phase  string
+	quota  string
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -73,9 +75,13 @@ func (a *App) recordInvalidAuthorization(target healthTarget) {
 		prior.cancel()
 		delete(a.health.checks, target.account)
 	}
+	reason := "invalid_credential"
+	if old.ManualReason == "reauthenticate" {
+		reason = old.ManualReason
+	}
 	a.setHealthLocked(target.account, state.ChannelHealth{
 		VendorID:     target.vendor,
-		ManualReason: "invalid_credential",
+		ManualReason: reason,
 		Error:        healthDiagnostic(&core.Failure{Kind: core.FailureKindCredential}),
 		SelfCheck:    &state.HealthSelfCheck{At: a.now().UTC(), Quota: "not_checked", Result: "failed"},
 	})
@@ -95,7 +101,7 @@ func (a *App) queueHealthCheck(vendor core.Vendor, credential *core.Credential, 
 		return false
 	}
 	ctx, cancel := context.WithCancel(a.backgroundCtx)
-	run := &healthCheckRun{cancel: cancel, done: make(chan struct{})}
+	run := &healthCheckRun{phase: "quota", cancel: cancel, done: make(chan struct{})}
 
 	a.health.mu.Lock()
 	previousRun := a.health.checks[target.account]
@@ -140,8 +146,16 @@ func (a *App) queueHealthCheck(vendor core.Vendor, credential *core.Credential, 
 		}
 		checkCtx, stop := context.WithTimeout(ctx, selfCheckTimeout)
 		defer stop()
-		result, probedModel, err := a.checkAuthorization(checkCtx, vendor, credential, model)
+		result, probedModel, err := a.checkAuthorization(checkCtx, vendor, credential, model, func(quota string) {
+			a.health.mu.Lock()
+			run.phase = "connectivity"
+			run.quota = quota
+			a.health.mu.Unlock()
+		})
 		if err == nil && ctx.Err() == nil && (fileName != "" || recordBlocked(account)) {
+			a.health.mu.Lock()
+			run.phase = "confirming"
+			a.health.mu.Unlock()
 			result.HostCooldownReset = a.resetVerifiedHostCooldown(checkCtx, target.account, run, credential)
 		}
 		if ctx.Err() == nil {
@@ -230,7 +244,7 @@ func healthDiagnosticFallback(d core.ExecutionDiagnostic, err error) core.Execut
 	return d
 }
 
-func (a *App) checkAuthorization(ctx context.Context, vendor core.Vendor, credential *core.Credential, model string) (state.HealthSelfCheck, string, error) {
+func (a *App) checkAuthorization(ctx context.Context, vendor core.Vendor, credential *core.Credential, model string, progress func(string)) (state.HealthSelfCheck, string, error) {
 	result := state.HealthSelfCheck{Quota: "unsupported", Result: "failed"}
 	if provider, supported := core.As[core.QuotaProvider](vendor); supported {
 		quota, err := provider.Quota(ctx, credential)
@@ -248,6 +262,7 @@ func (a *App) checkAuthorization(ctx context.Context, vendor core.Vendor, creden
 			result.Quota = "ok"
 		}
 	}
+	progress(result.Quota)
 	if model == "" {
 		models := a.models.Registered(vendor.ID())
 		if len(models) == 0 {
@@ -371,7 +386,17 @@ func (a *App) finishAuthorizationCheck(run *healthCheckRun, target healthTarget,
 			return
 		}
 	}
+	// 持续认证故障不能被后续额度或探测失败覆盖。宿主未确认清除时仍需复查。
+	if previous.ManualReason == "reauthenticate" && (err != nil || result.Quota != "ok" || result.Result != "passed" || result.HostCooldownReset != "cleared") {
+		row.ManualReason = "reauthenticate"
+		if err == nil {
+			row.Error = previous.Error
+		}
+	}
 	a.setHealthLocked(target.account, row)
+	if row.ManualReason == "" {
+		a.notifyHealthRecovery(target.account, previous)
+	}
 	a.health.reset[target.account] = a.health.seq
 	if err == nil && model != "" {
 		a.clearHealthLocked(state.AccountModelKey(target.account, model))

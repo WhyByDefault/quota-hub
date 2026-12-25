@@ -392,6 +392,9 @@ def verify_connect(upstream):
                              (".license.txt", b"MIT License")):
             status, cache, data = http_request("GET", CONNECT + suffix)
             assert status == 200 and cache == "no-store" and marker in data, "工作台嵌入资源不可用"
+        for asset, marker in (("health", b"?workspace=js"), ("css", b".doctor"), ("js", b"health/settings")):
+            status, cache, data = http_request("GET", CONNECT.removesuffix("connect") + "console?workspace=" + asset)
+            assert status == 200 and cache == "no-store" and marker in data, "健康工作台嵌入资源不可用"
         a = management("限定邀请", "POST", 201, body={"display_name": "Casey", "allowed_models": [MODEL]})
         b = management("其他成员", "POST", 201, body={"display_name": "Lee", "allowed_models": [OTHER]})
         key = a["api_key"]
@@ -613,6 +616,12 @@ def verify_health_recheck(upstream, account_id):
             assert http_request("GET", HEALTH_PATH, unauthorized)[0] == 401
             assert http_request("POST", HEALTH_PATH + "/recheck", unauthorized, {"account_id": account_id})[0] == 401
             assert http_request("GET", HEALTH_PATH, ADMIN_KEY)[0] == 200
+        for method, path, payload in (("GET", "/settings", None), ("POST", "/settings", {}), ("POST", "/test", {"channel": "smtp"})):
+            assert http_request(method, HEALTH_PATH + path, key, payload)[0] == 401
+            assert http_request("GET", HEALTH_PATH + "/settings", ADMIN_KEY)[0] == 200
+        status, cache, raw = http_request("POST", HEALTH_PATH + "/settings", ADMIN_KEY,
+                                          {"max_minutes": 45, "alerts": False, "recovery": False})
+        assert (status, cache) == (200, "no-store") and json.loads(raw)["max_minutes"] == 45
         before = upstream.chat_count()
         status, _, response = chat(NATIVE_KEY)
         assert status == 503 and b"channel_unavailable" in response and upstream.chat_count() == before

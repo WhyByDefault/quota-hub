@@ -141,12 +141,14 @@ type State struct {
 	// Notify 是控制台保存的通知配置；nil = 未设置，回落 config.yaml。
 	Notify *NotifySettings `json:"notify,omitempty"`
 	// NotifySent 记录告警/日报最近一次成功发送的时间（RFC3339，键为去重键）。
-	NotifySent         map[string]string            `json:"notify_sent,omitempty"`
-	ChannelHealth      map[string]ChannelHealth     `json:"channel_health,omitempty"`
-	ModelAvailability  map[string]ModelAvailability `json:"model_availability,omitempty"`
-	FreePoolRates      map[string]FreePoolRate      `json:"free_pool_rates,omitempty"`
-	FreePoolAudit      []FreePoolChange             `json:"free_pool_audit,omitempty"`
-	HealthAliasOutages map[string]bool              `json:"health_alias_outages,omitempty"`
+	NotifySent               map[string]string            `json:"notify_sent,omitempty"`
+	HealthMaxCooldownMinutes int                          `json:"health_max_cooldown_minutes,omitempty"`
+	HealthRecovery           bool                         `json:"health_recovery,omitempty"`
+	ChannelHealth            map[string]ChannelHealth     `json:"channel_health,omitempty"`
+	ModelAvailability        map[string]ModelAvailability `json:"model_availability,omitempty"`
+	FreePoolRates            map[string]FreePoolRate      `json:"free_pool_rates,omitempty"`
+	FreePoolAudit            []FreePoolChange             `json:"free_pool_audit,omitempty"`
+	HealthAliasOutages       map[string]bool              `json:"health_alias_outages,omitempty"`
 	// TaskSchedules 是按任务族保存的整点小时列表（0-23）。
 	// 与 TaskScheduleMinutes 并存：整点是存量语义，分钟是精确排程。两者同时
 	// 存在时**分钟优先**（见 tasks.EffectiveScheduleMinutes）。

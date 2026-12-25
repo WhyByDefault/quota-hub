@@ -5,6 +5,10 @@
   // **额度不在这里再存一份**：/status 的 accounts[].quota 是后端缓存的权威值，
   // 页面另存一份会让两套键逐渐分叉（后端按账号身份，页面得靠候选键猜测）。
   var lastStatus = null;
+  // 健康详情只传派生标识片段，定位账号时不把凭证或文件名放入 URL。
+  if (/^#health-[a-f0-9]{12}$/.test(location.hash)) {
+    document.getElementById("accountFilter").value = location.hash.slice(8);
+  }
 
   // maskAccount 对 API key 类账号做脱敏：保留前四位与后四位，中间用 *** 代替。
   //
@@ -188,6 +192,7 @@
     var text = [
       String(account.auth_id || ""),
       String(account.file_id || ""),
+      String(account.health_id || ""),
       String(account.alias || ""),
       String(account.native_label || ""),
       vendor

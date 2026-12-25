@@ -317,3 +317,44 @@ func TestHealthFreeBalanceAndKeepaliveRecordOnlyConfirmedHardFailures(t *testing
 		t.Fatalf("保活拒绝的健康摘要错误：%+v", row)
 	}
 }
+
+func TestHealthReauthenticationNeedsBothChecksAndHost(t *testing.T) {
+	a, now := healthTestApp(t)
+	target := healthTargetFor("traecn", "fixture", "", "")
+	recordHealthFailure(t, a, target, &core.Failure{Kind: core.FailureKindCredential, Status: 401})
+	for _, tc := range []struct {
+		quota, result, host string
+		failed, cleared     bool
+	}{
+		{"failed", "failed", "", true, false},
+		{"ok", "failed", "", true, false},
+		{"ok", "passed", "unavailable", false, false},
+		{"ok", "passed", "cleared", false, true},
+	} {
+		previous := a.store.HealthRecords(target.account)[target.account]
+		if view := healthStatus(previous, true, false, *now); view.Status != "checking" || view.ManualReason != "reauthenticate" {
+			t.Fatal("自检期间丢失认证告警")
+		}
+		run := &healthCheckRun{}
+		a.health.checks[target.account] = run
+		var err error
+		if tc.failed {
+			err = errors.New("private")
+		}
+		a.finishAuthorizationCheck(run, target, "", previous, state.HealthSelfCheck{Quota: tc.quota, Result: tc.result, HostCooldownReset: tc.host}, err, false)
+		row := a.store.HealthRecords(target.account)[target.account]
+		if (row.ManualReason == "") != tc.cleared || (row.ManualReason != "" && row.ManualReason != "reauthenticate") {
+			t.Fatal("认证告警提前解除或未解除")
+		}
+	}
+}
+
+func TestHealthRuntimeBackoffCap(t *testing.T) {
+	a, now := healthTestApp(t)
+	a.MutateState(func(current *state.State) { current.HealthMaxCooldownMinutes = 2 })
+	target := healthTargetFor("traecn", "fixture", "", "")
+	recordHealthFailure(t, a, target, &core.Failure{Kind: core.FailureKindRateLimit})
+	if row := a.store.HealthRecords(target.account)[target.account]; row.NextProbeAt == nil || !row.NextProbeAt.Equal(now.Add(2*time.Minute)) {
+		t.Fatal("运行时上限未生效")
+	}
+}

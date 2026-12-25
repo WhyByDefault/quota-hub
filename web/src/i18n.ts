@@ -1,12 +1,13 @@
 export type Language = 'zh' | 'en'
 
 const messages = {
-  workspace: ['个人工作台', 'Member workspace'],
-  overview: ['个人概览', 'Overview'],
-  market: ['模型广场', 'Model catalog'],
+  workspace: ['工作台', 'Workspace'],
+  overview: ['运营概览', 'Overview'],
+  market: ['模型池', 'Model pool'],
+  accounts: ['账号池', 'Accounts'],
   keys: ['API 密钥', 'API keys'],
   connect: ['客户端接入', 'Client setup'],
-  usage: ['我的用量', 'My usage'],
+  usage: ['轻量用量', 'Usage'],
   calls: ['调用记录', 'Call history'],
   settings: ['个人设置', 'Settings'],
   member: ['成员', 'Member'],

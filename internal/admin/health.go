@@ -41,6 +41,8 @@ type HealthSnapshot struct {
 }
 
 type HealthStatus struct {
+	CheckQuota    string                    `json:"check_quota,omitempty"`
+	CheckPhase    string                    `json:"check_phase,omitempty"`
 	Status        string                    `json:"status"`
 	CooldownStage int                       `json:"cooldown_stage"`
 	NextProbeAt   *time.Time                `json:"next_probe_at"`

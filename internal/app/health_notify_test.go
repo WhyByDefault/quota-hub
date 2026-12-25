@@ -234,3 +234,28 @@ func TestHealthAliasOutageUsesFullPublishedPoolAndDeduplicates(t *testing.T) {
 		t.Fatal("恢复后未清理状态，或者重复发送了别名告警")
 	}
 }
+
+func TestHealthRecoveryNotifiesOnce(t *testing.T) {
+	a, _ := healthTestApp(t)
+	events := make(chan string, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { raw, _ := io.ReadAll(r.Body); events <- string(raw) }))
+	defer server.Close()
+	a.MutateState(func(current *state.State) {
+		current.HealthRecovery = true
+		current.Notify = &state.NotifySettings{Alerts: true, WebhookURL: server.URL}
+	})
+	target := healthTargetFor("traecn", "fixture", "", "")
+	recordHealthFailure(t, a, target, &core.Failure{Kind: core.FailureKindRateLimit})
+	a.health.mu.Lock()
+	a.clearHealthLocked(target.account)
+	a.clearHealthLocked(target.account)
+	a.health.mu.Unlock()
+	if !strings.Contains(awaitHealthEvents(t, events, 1)[0], "recovered") {
+		t.Fatal("缺少恢复通知")
+	}
+	select {
+	case <-events:
+		t.Fatal("重复恢复通知")
+	case <-time.After(250 * time.Millisecond):
+	}
+}

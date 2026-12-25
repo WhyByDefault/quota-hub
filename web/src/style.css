@@ -205,3 +205,35 @@ body:has(dialog[open]) { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   button, select { transition: none; }
 }
+
+a { color: var(--accent); text-underline-offset: 4px; }
+.doctor { justify-content: flex-start; gap: var(--gap); }
+.doctor button { margin-left: auto; }
+.ring {
+  position: relative;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  width: 110px;
+  height: 110px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--panel) 57%, var(--edge) 58% 66%, var(--panel) 67%);
+}
+.ring svg { position: absolute; inset: 0; transform: rotate(-90deg); fill: none; stroke: #68d6b0; stroke-width: 6; }
+.ring b { font-size: 21px; }
+.account-line, .model-issue { border-top: 1px solid var(--edge); padding-top: 14px; }
+.account-line > b:first-child { flex: 1 1 220px; }
+.check { gap: 10px; }
+.diagnosis { background: var(--bg); padding: 14px; border-radius: 8px; }
+.diagnosis code { color: #ffc076; }
+fieldset.stack { margin: 0; border: 0; padding: 0; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
+.fields label { display: grid; gap: 6px; min-width: 0; }
+.fields input { width: 100%; }
+input[type=checkbox] { width: 18px; margin: 0; accent-color: var(--accent); }
+@media (max-width: 650px) {
+  .doctor button { width: 100%; }
+  .doctor { justify-content: center; }
+  .account-line > b:first-child { flex-basis: 100%; }
+}

@@ -72,6 +72,9 @@ async function openConnection(t, replies = {}) {
   await page.goto(origin + entry)
   await page.locator('input[type=password]').fill(key)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.getByRole('button', { name: /Get started/ }).waitFor()
+  assert.equal(await page.locator('aside nav button').count(), 3)
+  assert.equal(await page.getByRole('button', { name: /Accounts|Overview/ }).count(), 0)
   await page.getByRole('button', { name: /Get started/ }).click()
   return { page, calls, config: page.locator('.preview'), verification: page.locator('.verify') }
 }

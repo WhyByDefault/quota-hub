@@ -179,6 +179,10 @@ OpenAI 兼容对话仍使用原有的 HTTP 错误响应和 SSE 终止错误。�
 
 ### 渠道健康与恢复
 
+管理员从原控制台顶部「渠道健康」进入，或打开同源 `/v0/resource/plugins/freetier/console?workspace=health`，输入 CPA 管理密钥。密钥仅保留在当前页面内存中。无需启用成员功能。运营概览的 Doctor、异常账号和账号池的「详情」均可进入，返回键或 Esc 回到来源页。账号以供应商和派生 ID 前 12 位标识。进入授权页时自动按该标识筛选，沿用现有添加账号流程。重新登录时请确保写回原账号。切回工作台会刷新状态，只有一个账号新增或自检变化时会定位到它。自检中每 2 秒读取本地快照，其他情况下每 30 秒读取，页面隐藏时暂停。关闭详情不会取消服务端自检。
+
+持续 401 后，「需重新登录」在检查期间保留。额度查询、连通自检都通过并且 CPA 清除旧冷却后才解除。额度失败时不执行连通请求。供应商不支持额度查询或宿主无法确认清除时，原 401 告警仍会保留。修复后可从详情复查。诊断区列出该账号最近 5 条可用脱敏记录，历史记录不参与当前状态计算。
+
 真实流量遇到 401、会话失效或账号级额度耗尽时，插件摘除对应账号。供应商明确返回模型权限或独立模型额度故障时，只摘除该账号下的模型。429 和 Trae SSE `4011` 按账号冷却。混池优先转给仍可用的候选。若 CPA 把候选交给插件且全部被摘除，返回 HTTP 503 和 `channel_unavailable`。CPA 提前过滤冷却候选时保留宿主原有错误。
 
 软故障默认退避 5 分钟、15 分钟、1 小时、6 小时，后续维持上限。上游明确给出的更长 `Retry-After` 和 CPA 的候选冷却仍然有效。冷却到期后，下一次合适的真实请求获得唯一一次试探机会。成功则重置退避，失败则进入下一阶段。账号和模型状态随 `state.json` 保存。排程继续执行现有免费保活和额度读取。
@@ -189,11 +193,17 @@ OpenAI 兼容对话仍使用原有的 HTTP 错误响应和 SSE 终止错误。�
 | --- | --- |
 | `GET /v0/management/plugins/freetier/health` | 返回 `schema_version: 1`、`accounts` 和 `aliases`。只读本地状态和 CPA 注册表，不请求上游。 |
 | `POST /v0/management/plugins/freetier/health/recheck` | 提交 `{"account_id":"<派生 ID>"}` 复查一个启用账号。可传 `model_id` 指定该账号支持的官方模型 ID。返回 HTTP 202 后通过 GET 读取结果。同一账号自检中返回 409。 |
+| `GET /v0/management/plugins/freetier/health/settings` | 读取退避上限、异常告警与恢复通知开关、两种通道是否已配置。不返回主机、地址或凭证。 |
+| `POST /v0/management/plugins/freetier/health/settings` | 提交 `max_minutes`（1–10080）、`alerts` 和 `recovery`。可选 `webhook`（HTTPS `url`、可选 `chat_id`）或 `smtp`（`host`、`port`、`tls`、`username`、`password`、`from`、`to`）。仅替换提交的通道，SMTP 使用 starttls 或 ssl。 |
+| `POST /v0/management/plugins/freetier/health/test` | 提交 `{"channel":"webhook"}` 或 `{"channel":"smtp"}` 测试已保存的单个通道。发送器自动重试一次，仍失败返回 502，可再次手动测试。 |
 
-两条路径均使用 CPA 管理鉴权并返回 `Cache-Control: no-store`。成员、匿名调用者及原生代理 Key 无法访问。恢复账号级故障时，插件在确认凭证仍匹配的情况下尝试清除该凭证的 CPA 旧冷却。调用结果记录在 `last_self_check.host_cooldown_reset`，宿主不支持时仍保留既有宿主冷却。
+工作台的上限覆盖 YAML 配置，从下一次退避开始生效。异常告警开关与通知目标由全局通知服务共享，替换通道需要重新填写该通道的完整信息。恢复通知默认关闭，开启后仅在已记录的渠道故障解除或别名重新可用时发送。重复读取不发送通知。
+
+以上路径均使用 CPA 管理鉴权并返回 `Cache-Control: no-store`。成员、匿名调用者及原生代理 Key 无法访问。恢复账号级故障时，插件在确认凭证仍匹配的情况下尝试清除该凭证的 CPA 旧冷却。调用结果记录在 `last_self_check.host_cooldown_reset`，宿主不支持时仍保留既有宿主冷却。
 
 - `accounts[].account_id` 与 `summary.accounts[].account_id` 及 `upstream-errors.records[].channel_id` 同源。`models` 列出有独立健康记录或已停用的模型，账号级状态适用于该账号的全部模型。
 - `status` 包含 `healthy`、`cooling_down`、`half_open`、`checking`、`manual_required`，也可回落为宿主的 `unavailable`、`error`、`disabled` 或 `unknown`。独立的 `host_health` 与错误诊断的 `health` 使用同一 CPA 快照规则。`summary.health` 继续用于账号展示，可受历史额度读取结果和凭证过期时间影响。
+- 自检中 `check_phase` 依次为 `quota`、`connectivity`、`confirming`（需要宿主确认时），`check_quota` 表示本轮已得到的额度结果。
 - `cooldown_stage` 为 0 或 1–4，`next_probe_at` 为 UTC 时间或 `null`。需要人工处理时有 `manual_reason`。`last_error` 沿用错误诊断的脱敏分类、处理动作和业务码白名单。`last_self_check` 包含 UTC 时间、额度检查结果和连通检查结果。缺失时返回 `null`。
 - `aliases` 以已配置的对外别名为单位，提供渠道总数以及可用、自检中和宿主状态未确认的渠道数。恢复前的半开候选仍计为故障中。别名通知携带 `alias_id`，可在此查询关联到别名。
 
@@ -414,7 +424,7 @@ Doctor 检查凭证解析、缺失和权限、Token 临期与已过期、混池�
 
 1. 管理员开启成员功能后，从「成员管理」取得「打开成员工作台」链接。将链接和一次性显示的成员 Key 分开交付。使用受信的 HTTPS 地址，本地调试可使用回环地址。不要将 Key 拼入链接。
 2. 打开 `/v0/resource/plugins/freetier/connect`，使用本人 Key 登录。会话只在当前标签页内存中保留，15 分钟后失效。刷新页面、退出、重新签发或重启 CPA 后须重新登录。禁用和撤销立即阻止后续访问。
-3. 在「个人概览」点「首次接入」，或从「模型广场」选择模型。接入页展示当前部署的 `/v1` 地址与授权模型。模型需同时在 CPA 注册、有启用的 `freetier` 凭证并在当前插件目录中启用。使用可安全导出的 ID，避开空白、控制字符、逗号或花括号。若没有模型，请联系管理员分配或启用后刷新。
+3. 在「模型池」点「首次接入」，或直接选择模型。接入页展示当前部署的 `/v1` 地址与授权模型。模型需同时在 CPA 注册、有启用的 `freetier` 凭证并在当前插件目录中启用。使用可安全导出的 ID，避开空白、控制字符、逗号或花括号。若没有模型，请联系管理员分配或启用后刷新。
 4. 选择 OpenCode 2.x、Cherry Studio、cc-switch、Magpie 或直接 API。复制或下载前核对地址和模型。OpenCode 和 cc-switch 配置以及 `request.sh` 引用本机环境变量 `QUOTA_HUB_KEY`。Cherry Studio 和 Magpie 需在客户端手填 Key。导出不包含真实密钥。
 5. 在「验证调用」中复制最小调用示例。在本机终端设置 `QUOTA_HUB_KEY`，核对接入地址与当前所选模型，执行示例后看到 HTTP 200 即可点击「我已验证成功」。工作台提供预期返回及 401、404、429 和连接失败的排查指引。当前版本只提供手动示例。自动验证待 CPA 宿主支持禁止重定向后恢复。 [Issue #25](https://github.com/WhyByDefault/quota-hub/issues/25)
 
@@ -467,7 +477,7 @@ Doctor 检查凭证解析、缺失和权限、Token 临期与已过期、混池�
 ## 项目架构
 
 ```text
-web/                      React + TypeScript 成员工作台，由 Vite 构建至 internal/admin/memberweb/
+web/                      React + TypeScript 管理与成员工作台，由 Vite 构建至 internal/admin/memberweb/
 package main / cgo        C ABI 入口（main.go / cgo.go）
   └─ internal/app         组合根与 ABI 适配（生命周期、RPC 分发、五类能力）
        ├─ internal/admin    管理接口：HTTP 路由/响应 + 全局配置 + 模型目录 + 控制台页
