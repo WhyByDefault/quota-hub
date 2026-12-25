@@ -139,6 +139,9 @@ func (s *Service) managementRoutes(prefix string) []pluginapi.ManagementRoute {
 		{Method: "GET", Path: prefix + "/summary", Description: "账号、签到、额度趋势与别名调用汇总。"},
 		{Method: "GET", Path: prefix + upstreamErrorPath, Description: "查询最近的脱敏上游执行错误。"},
 		{Method: "GET", Path: prefix + "/models/free-pools", Description: "查看纯免费池与计费变更。"},
+		{Method: "GET", Path: prefix + "/health/settings", Description: "读取渠道退避和通知开关。"},
+		{Method: "POST", Path: prefix + "/health/settings", Description: "保存渠道退避和通知配置。"},
+		{Method: "POST", Path: prefix + "/health/test", Description: "测试单个已配置通知通道。"},
 		{Method: "GET", Path: prefix + healthPath, Description: "查看渠道健康和别名可用性。"},
 		{Method: "POST", Path: prefix + healthPath + "/recheck", Description: "人工修复后重新检查一个账号。"},
 		{Method: "GET", Path: prefix + modelAvailabilityPath, Description: "查询按账号划分的模型目录与探测证据。"},
@@ -202,11 +205,19 @@ func (s *Service) Handle(request []byte) ([]byte, error) {
 		method = http.MethodGet
 	}
 	id := s.deps.Identity()
+	// CPA 校验管理密钥。即使混入有效管理头，也拒绝带成员身份的管理请求。
+	if !strings.HasPrefix(rpc.Path, "/v0/resource/plugins/"+id.ID+"/connect") && carriesMemberCredential(rpc.Headers) {
+		return core.OKEnvelope(connectionError(http.StatusForbidden, "forbidden"))
+	}
 
 	switch {
+	case (method == http.MethodGet || method == http.MethodPost) && matchesManagementPath(rpc.Path, id.ID, "/health/settings"):
+		return core.OKEnvelope(s.healthSettings(rpc, method))
+	case method == http.MethodPost && matchesManagementPath(rpc.Path, id.ID, "/health/test"):
+		return core.OKEnvelope(s.testHealthNotification(rpc))
 	case method == http.MethodGet && matchesResourcePath(rpc.Path, id.ID, "/console"):
-		if carriesMemberCredential(rpc.Headers) {
-			return core.OKEnvelope(connectionError(http.StatusForbidden, "forbidden"))
+		if asset := rpc.Query.Get("workspace"); asset != "" {
+			return core.OKEnvelope(s.workspaceAsset(rpc, asset))
 		}
 		return core.OKEnvelope(HTMLResponse(http.StatusOK, PageBytes("/plugins/"+id.ID)))
 

@@ -2,17 +2,16 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Language, Translate } from './i18n.ts'
 
-export const pages = ['overview', 'market', 'keys', 'connect', 'usage', 'calls', 'settings'] as const
+const pages = ['overview', 'accounts', 'market', 'connect', 'usage'] as const
+const memberPages = ['market', 'connect', 'usage'] as const
 export type Page = typeof pages[number]
 
 const icons: Record<Page, string> = {
   overview: 'M3 3h7v7H3z M14 3h7v4h-7z M3 14h7v7H3z M14 11h7v10h-7z',
   market: 'M12 2 2 7l10 5 10-5z M2 12l10 5 10-5 M2 17l10 5 10-5',
-  keys: 'M14 14a6 6 0 1 0-4-4l-8 8v4h4v-3h3v-3h3z M16 7h.01',
+  accounts: 'M14 14a6 6 0 1 0-4-4l-8 8v4h4v-3h3v-3h3z M16 7h.01',
   connect: 'm3 5 7 7-7 7 M13 19h8',
   usage: 'M4 20v-8 M12 20V3 M20 20V8',
-  calls: 'M4 3h16v18H4z M8 8h8 M8 12h8 M8 16h5',
-  settings: 'M2 7h4 M10 7h12 M6 4h4v6H6z M2 17h12 M18 17h4 M14 14h4v6h-4z',
 }
 
 export interface LocaleProps {
@@ -33,6 +32,8 @@ export function Logo() {
 }
 
 interface ShellProps extends LocaleProps {
+  title?: string
+  admin?: boolean
   name: string
   page: Page
   navigate: (page: Page) => void
@@ -43,6 +44,7 @@ interface ShellProps extends LocaleProps {
 
 export function AppShell(props: ShellProps) {
   const { name, page, navigate, logout, t, children, action } = props
+  const visiblePages = props.admin ? pages : memberPages
   const dialog = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const [open, setOpen] = useState(false)
@@ -72,19 +74,19 @@ export function AppShell(props: ShellProps) {
         if (event.repeat) return
         if (!open && document.activeElement instanceof HTMLElement) trigger.current = document.activeElement
         setOpen(!open)
-      } else if (open && !event.ctrlKey && !event.metaKey && !event.altKey && /^[1-7]$/.test(event.key)) {
+      } else if (open && !event.ctrlKey && !event.metaKey && !event.altKey && /^[1-5]$/.test(event.key) && Number(event.key) <= visiblePages.length) {
         event.preventDefault()
         setOpen(false)
-        navigate(pages[Number(event.key) - 1]!)
+        navigate(visiblePages[Number(event.key) - 1]!)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, navigate])
+  }, [open, navigate, visiblePages])
 
   function links(shortcuts: boolean) {
     return <nav aria-label={t('workspace')}>
-      {pages.map((id, index) => <button key={id} aria-current={id === page ? 'page' : undefined}
+      {visiblePages.map((id, index) => <button key={id} aria-current={id === page ? 'page' : undefined}
         onClick={() => { setOpen(false); navigate(id) }}>
         <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.45"
           strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden="true"><path d={icons[id]} /></svg>
@@ -103,7 +105,7 @@ export function AppShell(props: ShellProps) {
       </button>
       <span className="muted">{t('workspace')}</span>
       {links(false)}
-      <div className="user muted">{name}　·　{t('member')}</div>
+      <div className="user muted">{name}{!props.admin && ' · ' + t('member')}</div>
     </aside>
     <header className="row">
       <button className="mobile-menu" aria-haspopup="dialog"
@@ -117,7 +119,7 @@ export function AppShell(props: ShellProps) {
     </header>
     <main className="stack">
       <div className="row title">
-        <h1 tabIndex={-1} ref={heading}>{t(page)}</h1>
+        <h1 tabIndex={-1} ref={heading}>{props.title ?? t(page)}</h1>
         {action}
       </div>
       {children}

@@ -77,6 +77,9 @@ func (a *App) healthSnapshotLocked(accounts []auth.Account, published []pluginap
 		record := current.ChannelHealth[target.account]
 		hostHealth := admin.HostHealth(account.Entry)
 		status := healthStatus(record, a.health.checks[target.account] != nil, a.health.probes[target.account] != 0, now)
+		if run := a.health.checks[target.account]; run != nil {
+			status.CheckPhase, status.CheckQuota = run.phase, run.quota
+		}
 		if hostHealth == "disabled" || !a.models.RealmEnabled(account.Vendor.Region()) {
 			status.Status = "disabled"
 		} else if status.Status == "healthy" && hostHealth != "active" {
@@ -105,9 +108,13 @@ func (a *App) healthSnapshotLocked(accounts []auth.Account, published []pluginap
 		if _, ok := a.registry.ByID(record.VendorID); !ok {
 			continue
 		}
+		status := healthStatus(record, a.health.checks[id] != nil, a.health.probes[id] != 0, now)
+		if run := a.health.checks[id]; run != nil {
+			status.CheckPhase, status.CheckQuota = run.phase, run.quota
+		}
 		out.Accounts = append(out.Accounts, admin.HealthAccount{
 			AccountID: id, VendorID: record.VendorID, HostHealth: "unknown", Models: []admin.HealthModel{},
-			HealthStatus: healthStatus(record, a.health.checks[id] != nil, a.health.probes[id] != 0, now),
+			HealthStatus: status,
 		})
 	}
 	sort.Slice(out.Accounts, func(i, j int) bool { return out.Accounts[i].AccountID < out.Accounts[j].AccountID })
@@ -182,7 +189,9 @@ func healthStatus(record state.ChannelHealth, checking, probing bool, now time.T
 	switch {
 	case checking:
 		status.Status = "checking"
-		status.ManualReason = ""
+		if status.ManualReason == selfCheckInterrupted {
+			status.ManualReason = ""
+		}
 	case record.ManualReason != "":
 		status.Status = "manual_required"
 	case probing || (record.NextProbeAt != nil && !now.Before(*record.NextProbeAt)):
@@ -259,7 +268,8 @@ func (a *App) observeAliasHealth(ctx context.Context) {
 	a.health.mu.Lock()
 	defer a.health.mu.Unlock()
 	view := a.healthSnapshotLocked(accounts, published)
-	previous := a.SnapshotState().HealthAliasOutages
+	latest := a.SnapshotState()
+	previous := latest.HealthAliasOutages
 	next := make(map[string]bool)
 	for _, alias := range view.Aliases {
 		if alias.Channels == 0 || alias.CheckingChannels > 0 || alias.UnknownChannels > 0 {
@@ -275,6 +285,13 @@ func (a *App) observeAliasHealth(ctx context.Context) {
 	}
 	if !maps.Equal(previous, next) {
 		a.MutateState(func(current *state.State) { current.HealthAliasOutages = next })
+		if latest.HealthRecovery {
+			for _, alias := range view.Aliases {
+				if previous[alias.AliasID] && !next[alias.AliasID] && alias.AvailableChannels > 0 {
+					a.tasks.NotifyHealthTransition("对外别名已恢复", alias.AliasID, "recovered")
+				}
+			}
+		}
 		for id := range next {
 			if !previous[id] {
 				a.tasks.NotifyHealthTransition("对外别名下全部渠道不可用", id, "alias_unavailable")

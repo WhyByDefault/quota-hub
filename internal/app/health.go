@@ -189,10 +189,16 @@ func (a *App) finishHealthAttempt(attempt healthAttempt, diagnostic core.Executi
 		return
 	}
 	if reason != "" {
+		// 新硬故障使之前的自检失效，避免把历史通过误作本轮恢复。
+		row.SelfCheck = nil
 		row.Stage, row.NextProbeAt, row.ManualReason = 0, nil, reason
 	} else {
 		row.Stage = min(max(row.Stage, 0)+1, len(healthCooldowns))
-		limit := time.Duration(a.Config().HealthMaxCooldownMinutes) * time.Minute
+		minutes := a.SnapshotState().HealthMaxCooldownMinutes
+		if minutes == 0 {
+			minutes = a.Config().HealthMaxCooldownMinutes
+		}
+		limit := time.Duration(minutes) * time.Minute
 		if limit <= 0 {
 			limit = healthCooldowns[len(healthCooldowns)-1]
 		}
@@ -221,6 +227,13 @@ func (a *App) clearHealthLocked(key string) {
 	previous := a.store.HealthRecords(key)[key]
 	a.setHealthLocked(key, state.ChannelHealth{VendorID: previous.VendorID, SelfCheck: previous.SelfCheck})
 	a.health.reset[key] = a.health.seq
+	a.notifyHealthRecovery(key, previous)
+}
+
+func (a *App) notifyHealthRecovery(key string, previous state.ChannelHealth) {
+	if recordBlocked(previous) && previous.ManualReason != selfCheckInterrupted && a.SnapshotState().HealthRecovery {
+		a.tasks.NotifyHealthTransition("渠道已恢复", key, "recovered")
+	}
 }
 
 func (a *App) setHealthLocked(key string, row state.ChannelHealth) {

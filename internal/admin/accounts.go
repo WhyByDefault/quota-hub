@@ -71,6 +71,7 @@ func checkinFlags(record *state.CheckinRecord, today string) (confirmed bool, pe
 
 // accountSummary 是账号概览条目（不含凭证）。
 type accountSummary struct {
+	HealthID  string `json:"health_id,omitempty"`
 	AuthID    string `json:"auth_id"`
 	AuthIndex string `json:"auth_index"`
 	// FileID 是账号身份（凭据文件名去 .json）：别名的键，也是页面向
@@ -182,6 +183,7 @@ func (s *Service) listAccountSummariesFromState(ctx context.Context, callbackID 
 		alias := strings.TrimSpace(current.AccountAliases[uid])
 		native := core.FirstNonEmpty(credential.LabelValue(), entry.Label, entry.Name, entry.ID)
 		summary := accountSummary{
+			HealthID:        AccountID(vendor.ID(), uid, entry.ID),
 			AuthID:          core.FirstNonEmpty(entry.ID, entry.Name),
 			AuthIndex:       entry.AuthIndex,
 			FileID:          uid,

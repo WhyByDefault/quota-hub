@@ -72,6 +72,9 @@ async function openConnection(t, replies = {}) {
   await page.goto(origin + entry)
   await page.locator('input[type=password]').fill(key)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.getByRole('button', { name: /Get started/ }).waitFor()
+  assert.equal(await page.locator('aside nav button').count(), 3)
+  assert.equal(await page.getByRole('button', { name: /Accounts|Overview/ }).count(), 0)
   await page.getByRole('button', { name: /Get started/ }).click()
   return { page, calls, config: page.locator('.preview'), verification: page.locator('.verify') }
 }
@@ -188,3 +191,17 @@ for (const [failed, nextModel] of [['export', 'replacement-model'], ['verify', '
     })
   })
 }
+
+test('Cherry Studio 成员配置字段保持单列，不套用通知表单网格', async t => {
+  const { page } = await openConnection(t, {
+    export: url => ({ json: url.searchParams.get('client') === 'cherry-studio'
+      ? { ...preview, id: 'cherry-studio', fields: ['URL', 'Model'].map(label => ({ label, value: model, copyable: true })) }
+      : preview }),
+  })
+  await page.getByRole('button', { name: 'Cherry Studio' }).click()
+  const rows = page.locator('.preview .fields > .row')
+  await rows.last().waitFor()
+  assert.equal(await rows.count(), 2)
+  assert.equal(await page.locator('.preview .fields').evaluate(el => getComputedStyle(el).display), 'block')
+  assert.ok((await rows.last().boundingBox()).y > (await rows.first().boundingBox()).y)
+})

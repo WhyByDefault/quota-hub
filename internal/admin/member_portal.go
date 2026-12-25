@@ -29,6 +29,20 @@ var connectionAssets = []struct {
 
 var connectionActions = []string{"login", "me", "export", "verify", "logout"}
 
+// 同一控制台资源承载工作台，成员功能关闭时也能提供静态文件。
+func (s *Service) workspaceAsset(req pluginapi.ManagementRequest, asset string) pluginapi.ManagementResponse {
+	path, ok := map[string]string{"health": "/connect", "js": "/connect.js", "css": "/connect.css", "license": "/connect.license.txt"}[asset]
+	if !ok {
+		return connectionError(http.StatusNotFound, "not_found")
+	}
+	req.Path = "/v0/resource/plugins/" + s.deps.Identity().ID + path
+	response := s.handleConnection(req, "")
+	if asset == "health" {
+		response.Body = []byte(strings.NewReplacer("./connect.js", "?workspace=js", "./connect.css", "?workspace=css").Replace(string(response.Body)))
+	}
+	return response
+}
+
 // 管理资源只展示登录外壳，显式携带成员凭证的请求不返回控制台。
 // 所有管理 API 仍由 CPA 管理中间件鉴权。
 func carriesMemberCredential(headers http.Header) bool {

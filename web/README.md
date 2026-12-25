@@ -1,4 +1,4 @@
-# 成员工作台
+# 管理与成员工作台
 
 在 CPA 中开启 `members_enabled` 并重启。浏览器打开同一部署下的 `/v0/resource/plugins/freetier/connect`，使用管理员发放的成员 Key 登录。操作步骤和模型授权语义见[主文档](../README.md#8-成员首次接入)。管理员继续使用原有的 `/console` 入口和独立管理密钥。
 
@@ -40,6 +40,15 @@ CPA v8.1.27 的插件资源只支持 GET，且不经过管理鉴权。以下操�
 ## 回归
 
 - 在仓库根目录运行 `./tests/e2e/members_http.sh`。脚本使用预先缓存的 CPA v8.1.27 和 Go 1.26.10 镜像，合成凭证和容器回环上游，无外网及本机端口映射。
-- 在 1440×960 和 390×844 视口切换中英文，检查模型卡片、长预览折行、复制拒绝回退、下载文件、最小调用指引和自确认状态。按 Ctrl/⌘ + K 可打开跳转菜单，按 1–7 选择页面，Esc 关闭并回到触发位置。
+- 在 1440×960 和 390×844 视口切换中英文，检查模型卡片、长预览折行、复制拒绝回退、下载文件、最小调用指引和自确认状态。按 Ctrl/⌘ + K 可打开跳转菜单，成员按 1–3、管理员按 1–5 选择页面，Esc 关闭并回到触发位置。
 - 复核未分配、禁用、撤销和轮换，并在加载时切换客户端或模型。会话失效应回到登录页，同时清空配置和指引。
 - 构建后可用已有的 Playwright 和 Chromium 运行 `PLAYWRIGHT_MODULE=/path/to/playwright-core CHROME_EXECUTABLE=/path/to/chrome node --test tests/connection.browser.mjs`。`CHROME_EXECUTABLE` 可省略以使用 Playwright 管理的 Chromium。回归使用模拟接口，覆盖配置成功而指引失败或延迟、面板独立重试、模型不可用时刷新目录，以及会话失效清理。
+
+
+## 渠道健康构建验收
+
+1. 按上方命令构建前端。在仓库根目录按[主文档](../README.md)准备独立 CPA 测试配置，启用 `members_enabled` 后运行 `docker compose up --build -d`。默认入口为回环端口 8317。已有隔离 CPA 环境也可用 `./scripts/build.sh` 构建 `dist/freetier.so` 并由匹配架构的 CPA 加载。
+2. 从 `/v0/resource/plugins/freetier/console` 顶部进入「渠道健康」，输入测试环境的管理密钥。另开无痕窗口，在 `/v0/resource/plugins/freetier/connect` 输入管理员签发的限定成员 Key，检查只出现模型池、接入与轻量用量。用量后端尚未开放。不要在开发服务器输入真实密钥。
+3. 空池检查空环与配置入口。用隔离测试账号检查运营概览、账号池、Doctor、异常行、返回和中英文切换。详情链接在新标签打开原授权流程，管理密钥不会随链接传递。为同一账号重新登录后切回，检查双自检、阶段与结果。401 时告警应持续到服务端确认，429 或 4011 冷却不要求人工复查，1005 提示额度耗尽。检查模型级故障与别名全不可用的建议。
+4. 在隔离环境检查退避上限、通知目标格式、保存后刷新、测试失败重试及恢复通知。测试按钮会真实发送，仅使用获准的测试接收端。禁止把真实密钥、SMTP 密码、回调地址或原始响应写入截图和验收记录。
+5. 离线复验用 `./tests/e2e/members_http.sh`，使用真实 CPA 和嵌入插件、合成身份、容器回环上游。服务端故障去重和恢复通知可用 `./scripts/godocker.sh test ./internal/app ./internal/admin -run Health -count=1` 验证。浏览器复验在 web 目录运行 `PLAYWRIGHT_MODULE=/path/to/playwright-core CHROME_EXECUTABLE=/path/to/chrome node --test tests/*.browser.mjs`。可设置 `HEALTH_EVIDENCE` 为已有目录以保存窄屏和桌面截图。浏览器测试读取真实构建文件并模拟接口，不向生产加入故障开关。

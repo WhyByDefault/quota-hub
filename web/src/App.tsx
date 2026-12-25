@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppShell, LanguageButton, Logo } from './AppShell.tsx'
 import type { LocaleProps, Page } from './AppShell.tsx'
+import { Admin } from './HealthView.tsx'
 import { Connection } from './Connection.tsx'
 import { failure, signIn } from './api.ts'
 import type { Failure, Model, Profile, Selection, Session } from './api.ts'
@@ -92,8 +93,8 @@ function useProfile(session: Session) {
 }
 
 function Workspace(props: LocaleProps & { session: Session; logout: () => void }) {
-  const { t, session, logout } = props
-  const [page, setPage] = useState<Page>('overview')
+  const { t, session } = props
+  const [page, setPage] = useState<Page>('market')
   const [choice, setChoice] = useState<Selection>({ client: 'opencode', model: '' })
   const [confirmed, setConfirmed] = useState(false)
   const { profile, error, refresh } = useProfile(session)
@@ -118,7 +119,7 @@ function Workspace(props: LocaleProps & { session: Session; logout: () => void }
     setPage('connect')
   }
 
-  const action = page === 'overview' && selected
+  const action = page === 'market' && selected
     ? <button className="primary" onClick={() => openSetup(selected.id)}>{t(confirmedNow ? 'edit' : 'first')} →</button>
     : page === 'connect' || page === 'market' ? <span className="muted">{t('scoped')}</span> : null
 
@@ -126,21 +127,8 @@ function Workspace(props: LocaleProps & { session: Session; logout: () => void }
     if (error) return <div className="panel row"><p role="alert" className="warning">{t(error)}</p>
       <button onClick={() => refresh()}>{t('retry')}</button></div>
     if (!profile) return <p className="muted" role="status">{t('loading')}</p>
-    switch (page) {
-      case 'keys':
-        return <section className="stack panel"><h2 className="row">{t('credential')} <span className="success">{t('active')}</span></h2>
-          <p>{t('keyHelp')}</p><div className="row"><code>{profile.base_url}</code>
-            <button onClick={() => setPage('connect')}>{t('connect')} →</button></div></section>
-      case 'usage':
-      case 'calls':
-        return <section className="stack panel"><h2>{t('pending')}</h2>
-          <p className="muted">{t(page === 'usage' ? 'noUsage' : 'noHistory')}</p></section>
-      case 'settings':
-        return <section className="stack panel">
-          <div className="row">{t('language')} <LanguageButton {...props} /></div>
-          <div className="row">{profile.display_name}<button onClick={logout}>{t('logout')}</button></div>
-        </section>
-    }
+    if (page === 'usage') return <section className="stack panel"><h2>{t('pending')}</h2>
+      <p className="muted">{t('noUsage')}</p></section>
     if (!selected) return <section className="panel stack">
       <h2>{t('empty')}</h2><p className="muted">{t('ask')}</p>
       <div className="row"><code>{profile.base_url}</code>
@@ -151,7 +139,7 @@ function Workspace(props: LocaleProps & { session: Session; logout: () => void }
       refreshModels={() => refresh(true)}
       onConfirmed={value => { setChoice(selection); setConfirmed(value) }} />
     return <>
-      {page === 'overview' && (confirmedNow ? <section className="panel stack">
+      {page === 'market' && (confirmedNow ? <section className="panel stack">
         <div className="row"><h2>{t('summary')}</h2>
           <span className="success">✓ {t('confirmed')}</span></div>
         <div className="row"><b>{clientName(choice.client, t)} · {selected.id}</b><code>{profile.base_url}</code></div>
@@ -205,6 +193,7 @@ export default function App() {
       if (!controller.signal.aborted) setError(failure(error))
     }
   }
+  if (location.pathname.replace(/\/+$/, '').endsWith('/console')) return <Admin {...locale} />
   return session ? <Workspace session={session} {...locale} logout={() => logout()} />
     : <Login {...locale} start={start} error={error} />
 }
