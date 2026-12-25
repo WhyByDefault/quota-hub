@@ -228,9 +228,9 @@ a { color: var(--accent); text-underline-offset: 4px; }
 .diagnosis { background: var(--bg); padding: 14px; border-radius: 8px; }
 .diagnosis code { color: #ffc076; }
 fieldset.stack { margin: 0; border: 0; padding: 0; }
-.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
-.fields label { display: grid; gap: 6px; min-width: 0; }
-.fields input { width: 100%; }
+.setting-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
+.setting-fields label { display: grid; gap: 6px; min-width: 0; }
+.setting-fields input { width: 100%; }
 input[type=checkbox] { width: 18px; margin: 0; accent-color: var(--accent); }
 @media (max-width: 650px) {
   .doctor button { width: 100%; }

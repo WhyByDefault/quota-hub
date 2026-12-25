@@ -321,7 +321,17 @@ func TestHealthFreeBalanceAndKeepaliveRecordOnlyConfirmedHardFailures(t *testing
 func TestHealthReauthenticationNeedsBothChecksAndHost(t *testing.T) {
 	a, now := healthTestApp(t)
 	target := healthTargetFor("traecn", "fixture", "", "")
+	modelKey := state.AccountModelKey(target.account, "fixture-model")
+	a.MutateState(func(current *state.State) {
+		current.ChannelHealth = map[string]state.ChannelHealth{
+			target.account: {SelfCheck: &state.HealthSelfCheck{Quota: "ok", Result: "passed", HostCooldownReset: "unavailable"}},
+			modelKey:       {ManualReason: "model_unavailable"},
+		}
+	})
 	recordHealthFailure(t, a, target, &core.Failure{Kind: core.FailureKindCredential, Status: 401})
+	if a.store.HealthRecords(target.account)[target.account].SelfCheck != nil {
+		t.Fatal("新 401 继承了故障前自检")
+	}
 	for _, tc := range []struct {
 		quota, result, host string
 		failed, cleared     bool
@@ -341,7 +351,10 @@ func TestHealthReauthenticationNeedsBothChecksAndHost(t *testing.T) {
 		if tc.failed {
 			err = errors.New("private")
 		}
-		a.finishAuthorizationCheck(run, target, "", previous, state.HealthSelfCheck{Quota: tc.quota, Result: tc.result, HostCooldownReset: tc.host}, err, false)
+		a.finishAuthorizationCheck(run, target, "fixture-model", previous, state.HealthSelfCheck{Quota: tc.quota, Result: tc.result, HostCooldownReset: tc.host}, err, false)
+		if blocked := recordBlocked(a.store.HealthRecords(modelKey)[modelKey]); blocked == tc.cleared {
+			t.Fatal("模型记录必须等账号恢复后才能解除")
+		}
 		row := a.store.HealthRecords(target.account)[target.account]
 		if (row.ManualReason == "") != tc.cleared || (row.ManualReason != "" && row.ManualReason != "reauthenticate") {
 			t.Fatal("认证告警提前解除或未解除")

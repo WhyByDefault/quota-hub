@@ -189,6 +189,8 @@ func (a *App) finishHealthAttempt(attempt healthAttempt, diagnostic core.Executi
 		return
 	}
 	if reason != "" {
+		// 新硬故障使之前的自检失效，避免把历史通过误作本轮恢复。
+		row.SelfCheck = nil
 		row.Stage, row.NextProbeAt, row.ManualReason = 0, nil, reason
 	} else {
 		row.Stage = min(max(row.Stage, 0)+1, len(healthCooldowns))

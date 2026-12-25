@@ -24,7 +24,7 @@ export function Automation({ client, en }: { client: Client; en: boolean }) {
 
   async function save(form: HTMLFormElement) {
     const data = new FormData(form)
-    const field = (name: string) => String(data.get(name) ?? '')
+    const field = (name: string) => String(data.get(name) ?? '').trim()
     if (editHook && !validWebhook(field('url'))) { setStatus('url'); return }
     if (alerts && (recovery || !settings?.alerts) && !(editHook || editMail || settings?.webhook_configured || settings?.smtp_configured)) {
       setStatus('destination')
@@ -38,10 +38,12 @@ export function Automation({ client, en }: { client: Client; en: boolean }) {
         webhook: editHook ? { url: field('url'), chat_id: field('chat') } : undefined,
         smtp: editMail ? {
           host: field('host'), port: Number(field('port')), tls: field('tls'), username: field('username'),
-          password: field('password'), from: field('from'), to: field('to'),
+          password: String(data.get('password') ?? ''), from: field('from'), to: field('to'),
         } : undefined,
       })
       setSettings(updated)
+      setAlerts(updated.alerts)
+      setRecovery(updated.recovery && updated.alerts)
       setEditHook(false)
       setEditMail(false)
       setStatus('saved')
@@ -96,7 +98,7 @@ export function Automation({ client, en }: { client: Client; en: boolean }) {
                 {configured && <button type="button" onClick={() => test(channel)}>
                   {status === channel ? en ? 'Retry' : '重试' : en ? 'Test' : '测试发送'} {name}</button>}
               </div>
-              {editing && <div className="fields">{hook ? <>
+              {editing && <div className="setting-fields">{hook ? <>
                 <label>Webhook HTTPS<input required type="password" name="url" autoComplete="new-password" /></label>
                 <label>Telegram Chat ID<input name="chat" /></label>
               </> : <>

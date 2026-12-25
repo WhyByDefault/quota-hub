@@ -53,13 +53,16 @@ func TestHealthSettingsValidationAndRedaction(t *testing.T) {
 	} {
 		save(body, 400)
 	}
+	for _, host := range []string{"mail host", "mail/host", "mail\thost", "mail　host"} {
+		save(`{"max_minutes":30,"alerts":true,"recovery":false,"smtp":{"host":"`+host+`","port":587,"tls":"ssl","to":"mail@example.test","from":"sender@example.test"}}`, 400)
+	}
 	if s.deps.State().Notify != nil {
 		t.Fatal("校验失败写入了通知配置")
 	}
-	save(`{"max_minutes":30,"alerts":true,"recovery":true,"webhook":{"url":"https://private.invalid/hook"},"smtp":{"host":"private.invalid","port":587,"tls":"starttls","to":"mail@example.test","from":"sender@example.test","password":"private"}}`, 200)
+	save(`{"max_minutes":30,"alerts":true,"recovery":true,"webhook":{"url":"  https://private.invalid/hook  "},"smtp":{"host":"  private.invalid  ","port":587,"tls":"starttls","to":"mail@example.test","from":"sender@example.test","password":" private "}}`, 200)
 	save(`{"max_minutes":90,"alerts":true,"recovery":true}`, 200)
 	current := s.deps.State()
-	if !current.HealthRecovery || current.HealthMaxCooldownMinutes != 90 || current.Notify.SMTPPassword != "private" || current.Notify.WebhookURL != "https://private.invalid/hook" {
+	if !current.HealthRecovery || current.HealthMaxCooldownMinutes != 90 || current.Notify.SMTPHost != "private.invalid" || current.Notify.SMTPPassword != " private " || current.Notify.WebhookURL != "https://private.invalid/hook" {
 		t.Fatal("部分更新未保留原通道")
 	}
 }

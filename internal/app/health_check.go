@@ -398,7 +398,7 @@ func (a *App) finishAuthorizationCheck(run *healthCheckRun, target healthTarget,
 		a.notifyHealthRecovery(target.account, previous)
 	}
 	a.health.reset[target.account] = a.health.seq
-	if err == nil && model != "" {
+	if err == nil && row.ManualReason == "" && model != "" {
 		a.clearHealthLocked(state.AccountModelKey(target.account, model))
 	}
 	if row.ManualReason != "" && (previous.ManualReason == "" || previous.ManualReason == selfCheckInterrupted) {

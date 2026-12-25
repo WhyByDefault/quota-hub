@@ -1,6 +1,7 @@
 export interface Diagnostic {
   upstream_status: number | null
   upstream_code: string | null
+  category?: string
   action: string
   summary: string
 }
@@ -12,7 +13,7 @@ export interface Status {
   check_phase?: string
   check_quota?: string
   last_error: Diagnostic | null
-  last_self_check: { at: string; quota: string; result: string } | null
+  last_self_check: { at: string; quota: string; result: string; host_cooldown_reset?: string } | null
 }
 export interface Account extends Status {
   account_id: string
@@ -38,6 +39,7 @@ export interface Settings {
 }
 
 export function counts(rows: Status[]) {
+  rows = rows.filter(row => row.status !== 'disabled')
   const healthy = rows.filter(row => row.status === 'healthy').length
   const cooling = rows.filter(row => ['cooling_down', 'half_open'].includes(row.status)).length
   const manual = rows.filter(row => row.status === 'manual_required').length
@@ -48,20 +50,28 @@ export function outage(alias: Alias) {
   return alias.channels > 0 && !alias.available_channels && !alias.unknown_channels && !alias.checking_channels
 }
 
+export function currentCheck(row: Status) {
+  const last = row.last_self_check
+  // 兼容旧快照中遗留的故障前成功记录。
+  if (row.manual_reason === 'reauthenticate' && last?.quota === 'ok' && last.result === 'passed' &&
+      last.host_cooldown_reset !== 'unavailable') return null
+  return last
+}
+
 export function checks(row: Status) {
   if (row.status === 'checking') {
     if (row.check_phase === 'confirming') return [row.check_quota ?? 'ok', 'passed']
     if (row.check_phase === 'connectivity') return [row.check_quota ?? 'ok', 'checking']
     return ['checking', 'waiting']
   }
-  const last = row.last_self_check
+  const last = currentCheck(row)
   if (!last) return ['not_checked', 'not_checked']
   return [last.quota, ['ok', 'unsupported'].includes(last.quota) ? last.result : 'not_checked']
 }
 
 export function validWebhook(value: string) {
   try {
-    const url = new URL(value)
+    const url = new URL(value.trim())
     return url.protocol === 'https:' && !url.username && !url.password && !url.hash && !!url.hostname
   } catch { return false }
 }

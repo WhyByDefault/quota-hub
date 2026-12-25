@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import { checks, counts, management, outage, validWebhook } from '../src/health.ts'
 
 test('可用比例与圆环同源，自检中不计入正常', () => {
@@ -53,4 +54,22 @@ test('成员身份不请求管理接口，管理会话失效后不再轮询', as
   assert.equal(expired, true)
   await assert.rejects(client.snapshot())
   assert.equal(mock.mock.calls.length, 1)
+})
+
+test('401 故障前的历史成功不代表恢复，只有本次宿主未确认才显示通过', () => {
+  for (const host_cooldown_reset of [undefined, 'cleared', 'unavailable']) {
+    const row = { status: 'manual_required', manual_reason: 'reauthenticate',
+      last_self_check: { quota: 'ok', result: 'passed', host_cooldown_reset } }
+    assert.deepEqual(checks(row), host_cooldown_reset === 'unavailable' ? ['ok', 'passed'] : ['not_checked', 'not_checked'])
+  }
+  assert.deepEqual(checks({ manual_reason: 'reauthenticate',
+    last_self_check: { quota: 'unsupported', result: 'passed', host_cooldown_reset: 'cleared' } }), ['unsupported', 'passed'])
+  assert.equal(counts([{ status: 'healthy' }, { status: 'disabled' }]).angle, 360)
+  assert.ok(validWebhook('   https://example.invalid/test   '))
+})
+
+test('通知表单和成员配置使用独立布局', () => {
+  const css = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8')
+  assert.match(css, /\.setting-fields\s*\{[^}]*display:\s*grid/)
+  assert.doesNotMatch(css, /\.fields\s*\{[^}]*display:\s*grid/)
 })

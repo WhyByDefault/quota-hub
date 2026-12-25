@@ -193,7 +193,7 @@ export default function App() {
       if (!controller.signal.aborted) setError(failure(error))
     }
   }
-  if (location.pathname.endsWith('/console')) return <Admin {...locale} />
+  if (location.pathname.replace(/\/+$/, '').endsWith('/console')) return <Admin {...locale} />
   return session ? <Workspace session={session} {...locale} logout={() => logout()} />
     : <Login {...locale} start={start} error={error} />
 }

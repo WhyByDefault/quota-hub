@@ -268,7 +268,8 @@ func (a *App) observeAliasHealth(ctx context.Context) {
 	a.health.mu.Lock()
 	defer a.health.mu.Unlock()
 	view := a.healthSnapshotLocked(accounts, published)
-	previous := a.SnapshotState().HealthAliasOutages
+	latest := a.SnapshotState()
+	previous := latest.HealthAliasOutages
 	next := make(map[string]bool)
 	for _, alias := range view.Aliases {
 		if alias.Channels == 0 || alias.CheckingChannels > 0 || alias.UnknownChannels > 0 {
@@ -284,7 +285,7 @@ func (a *App) observeAliasHealth(ctx context.Context) {
 	}
 	if !maps.Equal(previous, next) {
 		a.MutateState(func(current *state.State) { current.HealthAliasOutages = next })
-		if current.HealthRecovery {
+		if latest.HealthRecovery {
 			for _, alias := range view.Aliases {
 				if previous[alias.AliasID] && !next[alias.AliasID] && alias.AvailableChannels > 0 {
 					a.tasks.NotifyHealthTransition("对外别名已恢复", alias.AliasID, "recovered")

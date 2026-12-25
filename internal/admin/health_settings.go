@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"freetier2api-plugin/cpasdk/pluginapi"
 	"freetier2api-plugin/internal/hostbridge"
@@ -41,6 +42,7 @@ func (s *Service) healthSettings(req pluginapi.ManagementRequest, method string)
 			return invalid
 		}
 		if w := input.Webhook; w != nil {
+			w.URL = strings.TrimSpace(w.URL)
 			u, err := url.Parse(w.URL)
 			if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 				return invalid
@@ -48,7 +50,8 @@ func (s *Service) healthSettings(req pluginapi.ManagementRequest, method string)
 			cfg.WebhookURL, cfg.WebhookType, cfg.TelegramChatID = w.URL, notify.TypeAuto, w.ChatID
 		}
 		if m := input.SMTP; m != nil {
-			if strings.TrimSpace(m.Host) == "" || strings.ContainsAny(m.Host, " /\r\n\t") || m.Port < 1 || m.Port > 65535 || (m.TLS != "ssl" && m.TLS != "starttls") {
+			m.Host = strings.TrimSpace(m.Host)
+			if m.Host == "" || strings.IndexFunc(m.Host, unicode.IsSpace) >= 0 || strings.ContainsAny(m.Host, "/\\") || m.Port < 1 || m.Port > 65535 || (m.TLS != "ssl" && m.TLS != "starttls") {
 				return invalid
 			}
 			cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUsername, cfg.SMTPPassword = m.Host, m.Port, m.Username, m.Password
